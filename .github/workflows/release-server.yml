@@ -1,4 +1,4 @@
-name: Release Akai Native Server (amd64 & arm64)
+name: 发布 Akai 原生服务端（amd64 与 arm64）
 
 on:
   push:
@@ -7,15 +7,15 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag (e.g. v0.1)"
+        description: "发布标签（例如 v0.1）"
         required: true
         default: "v0.1"
       sdk_repo:
-        description: "Horizonarm release repository"
+        description: "Horizonarm 发布仓库"
         required: false
         default: "Sayayai/horizonarm"
       sdk_tag:
-        description: "Horizon SDK release tag matching horizon-mod.toml"
+        description: "与 horizon-mod.toml 匹配的 Horizon SDK 标签"
         required: false
         default: "sdk-95beb8fa"
 
@@ -29,7 +29,7 @@ env:
 
 jobs:
   build-server:
-    name: Build Native Server (${{ matrix.arch }})
+    name: 编译原生服务端 (${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
@@ -47,13 +47,13 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
-      - name: Checkout repository
+      - name: 拉取代码仓库
         run: |
           git clone --depth=1 "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" .
           git fetch --depth=1 origin "${{ github.sha }}" || true
           git checkout "${{ github.sha }}" || true
 
-      - name: Resolve release tag
+      - name: 解析发布标签
         id: meta
         run: |
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
@@ -63,13 +63,13 @@ jobs:
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
-      - name: Install pinned Rust toolchain (${{ env.RUST_PIN }})
+      - name: 安装锁定版本 Rust 工具链 (${{ env.RUST_PIN }})
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_PIN }}
           targets: ${{ matrix.target }}
 
-      - name: Download Horizon Server & Prebuilt Server SDK (${{ env.SDK_TAG }} / ${{ matrix.arch }})
+      - name: 下载 Horizon 服务端与预编译 SDK (${{ env.SDK_TAG }} / ${{ matrix.arch }})
         run: |
           mkdir -p /tmp/horizon-srv /tmp/horizon-server-sdk
           curl -fsSL "https://github.com/${SDK_REPO}/releases/download/${SDK_TAG}/${{ matrix.server_asset }}" -o /tmp/horizon-srv/server.tar.gz
@@ -82,7 +82,7 @@ jobs:
           tar -xJf /tmp/horizon-server-sdk/api.tar.xz -C /tmp/horizon-server-sdk
           rm -f /tmp/horizon-server-sdk/*.tar.xz
 
-      - name: Build & package akai-server-${{ steps.meta.outputs.tag }}-linux-${{ matrix.arch }}.tar.gz
+      - name: 编译并打包 akai-server-${{ steps.meta.outputs.tag }}-linux-${{ matrix.arch }}.tar.gz
         run: |
           mkdir -p dist
           bash scripts/package-release-server.sh \
@@ -93,24 +93,24 @@ jobs:
             "dist/akai-server-${{ steps.meta.outputs.tag }}-linux-${{ matrix.arch }}.tar.gz"
           ls -lh dist/
 
-      - name: Upload server bundle artifact
-        uses: actions/upload-artifact@v4
+      - name: 上传服务端构建产物
+        uses: actions/upload-artifact@v7
         with:
           name: akai-server-${{ matrix.arch }}
           path: dist/akai-server-*.tar.gz
 
   publish-release:
-    name: Publish GitHub Release
+    name: 发布 GitHub Release
     needs: build-server
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout repository
+      - name: 拉取代码仓库
         run: |
           git clone --depth=1 "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" .
           git fetch --depth=1 origin "${{ github.sha }}" || true
           git checkout "${{ github.sha }}" || true
 
-      - name: Resolve release tag
+      - name: 解析发布标签
         id: meta
         run: |
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
@@ -120,12 +120,12 @@ jobs:
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
-      - name: Download amd64 & arm64 server bundles
-        uses: actions/download-artifact@v4
+      - name: 下载 amd64 与 arm64 服务端构建产物
+        uses: actions/download-artifact@v8
         with:
           path: dist-in
 
-      - name: Pack source .hmod and generate SHA256SUMS.txt
+      - name: 打包源码 .hmod 并生成 SHA256SUMS.txt
         run: |
           mkdir -p release-assets
           cp dist-in/akai-server-amd64/*.tar.gz release-assets/
@@ -135,22 +135,27 @@ jobs:
           ls -lh release-assets/
           cat release-assets/SHA256SUMS.txt
 
-      - name: Create or update GitHub Release (${{ steps.meta.outputs.tag }})
+      - name: 创建或更新 GitHub Release (${{ steps.meta.outputs.tag }})
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
-          NOTES="Prebuilt Horizon 26.3 (\`${SDK_TAG}\`) dedicated server bundles with Akai native server mod (QuickShulker, QuickVillager with built-in Mojang heads, Teleport Suite, Servux, Syncmatica) pre-compiled for **Linux amd64** and **Linux arm64**.
+          NOTES="基于 Horizon 26.3（\`${SDK_TAG}\`）预编译的 **Linux amd64** 与 **Linux arm64** 定制开服整合包，已内置 Akai 纯服务端原生模组（快捷盒子、快捷村民含内置村民/僵尸村民/流浪商人头颅、传送套件、Servux 协议、Syncmatica 共享投影）及数据导入工具 \`horizon-prepare\`。
 
-          ### Quick Start
-          1. Extract \`akai-server-${TAG}-linux-<arch>.tar.gz\`
-          2. Import your prepared Minecraft 26.3 resources: \`./horizon-server --dir . import-resources /path/to/26.3-resources\`
-          3. Run \`./start.sh\` (Akai loads automatically; no Rust/Java/client mod required)."
+          ### 快速开服（3 步）
+          1. 解压 \`akai-server-${TAG}-linux-<arch>.tar.gz\`
+          2. 导入你的 Minecraft 26.3 资源目录：\`./horizon-server --dir . import-resources /path/to/26.3-resources\`（或使用包内自带的 \`./horizon-prepare\` 从正版文件导出到 \`./resources\`）
+          3. 运行 \`./start.sh\` 即可直接开服，Akai 自动加载，无需 Rust/客户端模组。
+
+          ### 许可证与合规声明
+          - **Akai 模组**：采用 MIT License 开源（详见仓库根目录 \`LICENSE\`）。
+          - **Horizon 服务端运行时**：本整合包二次分发了 [Horizon](https://github.com/horizon-rust/horizon) 的服务端与工具二进制（基于 **LGPL-3.0** 协议授权，对应版本 \`${SDK_TAG}\`），整合包内已完整附带 \`LICENSE\` 与 \`THIRD_PARTY_NOTICES.md\`；不含任何 Mojang / Minecraft 游戏文件。
+          - **非官方声明**：NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT."
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" release-assets/* --clobber
           else
             gh release create "${TAG}" release-assets/* \
-              --title "Akai Server ${TAG} (Horizon 26.3 · amd64 & arm64)" \
+              --title "Akai 定制服务端 ${TAG}（Horizon 26.3 · amd64 & arm64）" \
               --notes "${NOTES}"
           fi

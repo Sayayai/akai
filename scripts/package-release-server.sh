@@ -87,46 +87,54 @@ exec "${DIR}/horizon-server" --dir "${DIR}" run "$@"
 EOF
 chmod +x "${BUNDLE_DIR}/start.sh"
 
-# 4. Include concise quick-start guide
+# 4. 生成中文开服说明
 cat > "${BUNDLE_DIR}/README-SERVER.txt" << 'EOF'
-Akai Native Server Bundle (__TAG__ / linux-__ARCH__)
+Akai 原生定制服务端整合包（__TAG__ / linux-__ARCH__）
 ==================================================
 
-This bundle contains Horizon 26.3 dedicated server binaries with the Akai server-side
-mod (QuickShulker, QuickVillager, Teleport Suite, Servux, Syncmatica) pre-compiled
-and wired in. No Rust toolchain or client mods are required to run.
+本整合包包含 Horizon 26.3 专用服务端与预编译好的 Akai 纯服务端模组
+（快捷盒子、快捷村民含内置头颅纹理、传送套件、Servux 协议、Syncmatica 共享投影），
+开箱即用，目标服务器无需安装 Rust，玩家客户端无需安装任何模组。
 
-Included Tools
---------------
-- ./horizon-server   Dedicated server supervisor & CLI (init / run / start / stop / cmd)
-- ./horizon-engine   Native server engine with Akai pre-compiled (libakai.so)
-- ./horizon-prepare  Data importer to prepare Minecraft 26.3 resources from your own copy
-- ./start.sh         One-click server launcher
+内置工具说明
+------------
+- ./horizon-server   服务端管理与启动器（init / run / start / stop / cmd / import-resources）
+- ./horizon-engine   已内置 Akai 模组（libakai.so）的定制服务端引擎
+- ./horizon-prepare  游戏数据导入工具（配合 research-lock.json 与 mods/ 导出 26.3 资源）
+- ./start.sh         一键开服脚本
 
-Quick Start (3 Steps)
----------------------
-1. Prepare or import Minecraft 26.3 resources from your own copy of Minecraft Java Edition:
+3 步快速开服
+------------
+1. 导入你自己的 Minecraft 26.3 游戏资源：
 
-   Option A (already prepared on desktop / Horizon Launcher):
+   方式 A（已有 Horizon 启动器或桌面端准备好的 26.3 资源目录）：
      ./horizon-server --dir . import-resources /path/to/26.3-resources
 
-   Option B (prepare directly on this machine with Java 25 + your 26.3 jars):
+   方式 B（在本机使用 Java 25 与你自己的正版 26.3 文件直接导出）：
      ./horizon-prepare --prepare --root . --output ./resources --server-jar /path/to/server.jar --minecraft-dir /path/to/.minecraft
 
-   (Alternatively, copy or symlink your prepared 26.3 folder to ./resources.)
+   （也可以直接将准备好的 26.3 资源目录复制或软链为当前目录下的 ./resources。）
 
-2. Initialize server settings (first time only):
+2. 初始化服务器配置（仅首次需要）：
 
      ./horizon-server --dir . init
 
-   (Or run ./start.sh, which runs init automatically on first start.)
+   （直接运行 ./start.sh 也会在首次启动时自动引导初始化。）
 
-3. Start the server:
+3. 启动服务器：
 
      ./start.sh
 
-   Akai loads automatically on startup, creates config/akai.toml (default zh_cn)
-   and world/data.db (SQLite WAL), and exposes /akai status & /akai reload.
+   启动后 Akai 会自动加载，并生成中文注释配置文件 config/akai.toml（默认 zh_cn）
+   与 SQLite WAL 数据库 world/data.db。可在后台使用 /akai status 查看状态、/akai reload 热重载。
+
+许可证与声明
+------------
+- Akai 模组源码采用 MIT License 开源（https://github.com/Sayayai/akai）。
+- 本整合包包含 Horizon 服务端组件（LGPL-3.0，源码仓库：https://github.com/horizon-rust/horizon），
+  完整许可文本与第三方声明见同目录下的 LICENSE 与 THIRD_PARTY_NOTICES.md。
+- 本整合包不包含任何 Mojang / Minecraft 游戏资产。
+- NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
 EOF
 sed -i "s/__TAG__/${TAG}/g; s/__ARCH__/${ARCH}/g" "${BUNDLE_DIR}/README-SERVER.txt"
 
