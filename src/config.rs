@@ -449,11 +449,7 @@ impl ConfigManager {
                     format!("failed to create config dir {}: {e}", parent.display())
                 })?;
             }
-            let rendered = format!(
-                "# Akai Server Suite - Unified Configuration\n# Hot reload via `/akai reload` or `/reload`\n\n{}",
-                toml::to_string_pretty(&default_cfg)
-                    .map_err(|e| format!("failed to serialize default config: {e}"))?
-            );
+            let rendered = render_default_toml(&default_cfg)?;
             fs::write(&path, rendered)
                 .map_err(|e| format!("failed to write default config {}: {e}", path.display()))?;
             default_cfg
@@ -563,6 +559,66 @@ impl AkaiConfig {
     }
 }
 
+/// 将默认配置渲染为带中文注释的 TOML 文本，保持与 `AkaiConfig::default()` 完全一致的反序列化结果。
+pub fn render_default_toml(cfg: &AkaiConfig) -> Result<String, String> {
+    let raw = toml::to_string_pretty(cfg)
+        .map_err(|e| format!("failed to serialize default config: {e}"))?;
+
+    let mut out = String::with_capacity(raw.len() + 1024);
+    out.push_str("# =============================================================================\n");
+    out.push_str("# Akai 服务端综合模组 - 统一配置文件 (config/akai.toml)\n");
+    out.push_str("# 支持通过 `/akai reload` 或原版 `/reload` 热重载配置\n");
+    out.push_str("# 若配置文件存在语法错误，服务端会自动保留当前生效配置而不会中断运行\n");
+    out.push_str("# =============================================================================\n\n");
+
+    for line in raw.lines() {
+        let comment = match line.trim() {
+            "[general]" => Some(
+                "# 通用设置：数据库路径（SQLite WAL）、聊天前缀、调试开关与默认语言（zh_cn / en_us）",
+            ),
+            "[quick_shulker]" => Some(
+                "# 快捷盒子（QuickShulker）：手持或背包内右键打开潜影盒、末影箱与各类原版工作站",
+            ),
+            "[quick_villager]" => Some(
+                "# 快捷村民（QuickVillager）：潜行空手右键将村民/僵尸村民/流浪商人收为头颅物品并随时放置",
+            ),
+            "[quick_villager.textures]" => Some(
+                "# 快捷村民头颅皮肤纹理（已内置 Mojang 官方村民/僵尸村民/流浪商人皮肤哈希，可按需覆盖）",
+            ),
+            "[teleport_common]" => Some(
+                "# 传送通用设置：冷却/预热通用规则、移动或受击打断阈值、传送后无敌保护时间与 /back 记录",
+            ),
+            "[tpa]" => Some(
+                "# 玩家互传（/tpa、/tpahere、/tpaccept、/tpdeny、/tpacancel、/tptoggle）",
+            ),
+            "[home]" => Some(
+                "# 家系统（/home、/sethome、/delhome、/homes）：最大数量、冷却与跨维度设置",
+            ),
+            "[warp]" => Some(
+                "# 地标系统（/warp、/setwarp、/delwarp、/warps）：公开/私有地标上限与冷却",
+            ),
+            "[rtp]" => Some(
+                "# 随机传送（/rtp）：最小/最大半径、尝试次数、安全落点检查与允许维度",
+            ),
+            "[servux]" => Some(
+                "# Servux 协议支持：供 MiniHUD / Litematica / Tweakeroo 客户端同步结构、HUD、实体与投影数据",
+            ),
+            "[syncmatica]" => Some(
+                "# Syncmatica 协议支持：服务端共享投影存储目录、单文件/单人配额与修改/删除权限",
+            ),
+            _ => None,
+        };
+        if let Some(c) = comment {
+            out.push_str(c);
+            out.push('\n');
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -578,6 +634,15 @@ mod tests {
         let mgr = ConfigManager::load_or_create(path.clone()).expect("create default config");
         assert!(path.exists());
         assert_eq!(mgr.snapshot(), AkaiConfig::default());
+
+        let generated = fs::read_to_string(&path).expect("read generated config");
+        assert!(generated.contains("Akai 服务端综合模组 - 统一配置文件"));
+        assert!(generated.contains("快捷盒子（QuickShulker）"));
+        assert!(generated.contains("快捷村民（QuickVillager）"));
+        assert!(generated.contains("Servux 协议支持"));
+        assert!(generated.contains("Syncmatica 协议支持"));
+        let reparsed: AkaiConfig = toml::from_str(&generated).expect("reparse generated config");
+        assert_eq!(reparsed, AkaiConfig::default());
 
         // Partial override picks up defaults for omitted sections.
         fs::write(
