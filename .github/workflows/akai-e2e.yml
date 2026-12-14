@@ -1,0 +1,165 @@
+name: Akai Build & Live Server E2E
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      sdk_repo:
+        description: "Horizonarm release repository"
+        required: false
+        default: "Sayayai/horizonarm"
+      sdk_tag:
+        description: "Release tag matching horizon-mod.toml"
+        required: false
+        default: "sdk-95beb8fa"
+      run_offscreen:
+        description: "Enable Stage 3 --offscreen UI test (requires 26.3 resources)"
+        type: boolean
+        required: false
+        default: false
+
+env:
+  SDK_REPO: ${{ inputs.sdk_repo || 'Sayayai/horizonarm' }}
+  SDK_TAG: ${{ inputs.sdk_tag || 'sdk-95beb8fa' }}
+  HORIZON_NO_AUDIO: "1"
+  HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
+  HORIZON_TELEMETRY_URL: "off"
+
+jobs:
+  unit-and-integration:
+    name: Rust Unit & Integration Tests (57 cases)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}-${{ env.SDK_TAG }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}-
+
+      - name: Fetch Horizon Mod SDK source (${{ env.SDK_TAG }})
+        run: |
+          mkdir -p .horizon/sdk
+          curl -fsSL "https://github.com/${SDK_REPO}/releases/download/${SDK_TAG}/sdk.json" -o .horizon/sdk/sdk.json
+          curl -fsSL "https://github.com/${SDK_REPO}/releases/download/${SDK_TAG}/api-source.tar.xz" -o /tmp/api-source.tar.xz
+          tar -xJf /tmp/api-source.tar.xz -C .horizon/sdk
+          rm -f /tmp/api-source.tar.xz
+
+      - name: Run cargo test (unit + disk-backed integration tests)
+        run: cargo test --verbose
+
+      - name: Pack akai-0.1.0.hmod
+        run: |
+          mkdir -p dist
+          python3 scripts/e2e/akai_live_e2e.py --pack-only --akai-src . --hmod dist/akai-0.1.0.hmod
+          ls -lh dist/akai-0.1.0.hmod
+
+      - name: Upload .hmod artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: akai-hmod
+          path: dist/akai-0.1.0.hmod
+
+  live-server-e2e:
+    name: Live horizon-server E2E (Standard Linux Kernel)
+    needs: unit-and-integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built .hmod artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: akai-hmod
+          path: dist
+
+      - name: Download Horizon Linux x86_64 binaries (${{ env.SDK_TAG }})
+        run: |
+          mkdir -p /tmp/horizon-bin
+          curl -fsSL "https://github.com/${SDK_REPO}/releases/download/${SDK_TAG}/horizon-linux-x86_64.tar.gz" -o /tmp/horizon-linux-x86_64.tar.gz
+          tar -xzf /tmp/horizon-linux-x86_64.tar.gz -C /tmp/horizon-bin
+          rm -f /tmp/horizon-linux-x86_64.tar.gz
+          ls -la /tmp/horizon-bin/horizon-linux-x86_64
+
+      - name: Install Lavapipe software Vulkan (when offscreen UI is enabled)
+        if: ${{ inputs.run_offscreen }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers xvfb
+
+      - name: Verify standard kernel stack & Horizon binary readiness
+        run: |
+          ulimit -s unlimited
+          BIN="/tmp/horizon-bin/horizon-linux-x86_64"
+          echo "Kernel: $(uname -a)"
+          echo "startstack field: $(awk '{print $28}' /proc/self/stat)"
+          "${BIN}/horizon-prepare" --help | head -n 15
+          "${BIN}/horizon-server" --help | head -n 15
+
+      - name: Run Akai Live-Server E2E Suite
+        id: e2e
+        run: |
+          set -o pipefail
+          ulimit -s unlimited
+          mkdir -p e2e-artifacts
+          EXTRA_FLAGS="--stage1-only"
+          if [[ -n "${HORIZON_RESOURCES_DIR:-}" && -d "${HORIZON_RESOURCES_DIR}" ]]; then
+            EXTRA_FLAGS="--resources ${HORIZON_RESOURCES_DIR}"
+            if [[ "${{ inputs.run_offscreen }}" == "true" ]]; then
+              EXTRA_FLAGS="${EXTRA_FLAGS} --with-offscreen"
+            fi
+          fi
+          python3 scripts/e2e/akai_live_e2e.py \
+            --bin-dir /tmp/horizon-bin/horizon-linux-x86_64 \
+            --hmod dist/akai-0.1.0.hmod \
+            --report e2e-artifacts/report.json \
+            --log-out e2e-artifacts/server.log \
+            ${EXTRA_FLAGS}
+
+      - name: Publish Step Summary
+        if: always()
+        run: |
+          python3 - << 'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+
+          p = Path("e2e-artifacts/report.json")
+          if not p.is_file():
+              print("## Akai Live E2E\n\nReport not generated (check workflow logs).")
+              raise SystemExit(0)
+
+          data = json.loads(p.read_text(encoding="utf-8"))
+          s = data["summary"]
+          print(f"## Akai Live-Server E2E Summary")
+          print(f"- **Passed**: {s['passed']} | **Failed**: {s['failed']} | **Skipped**: {s['skipped']} (Total: {s['total']})\n")
+          print("| Stage | Case | Status | Time | Detail |")
+          print("| --- | --- | --- | ---: | --- |")
+          for c in data["cases"]:
+              st = "SKIP" if c.get("skipped") else ("PASS" if c["passed"] else "FAIL")
+              detail = str(c.get("detail", "")).replace("|", "\\|").replace("\n", " ")[:120]
+              print(f"| `{c['stage']}` | {c['name']} | **{st}** | {c['duration_s']:.2f}s | {detail} |")
+          PY
+
+      - name: Upload E2E report & server logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: akai-e2e-artifacts
+          path: e2e-artifacts/
+          if-no-files-found: warn

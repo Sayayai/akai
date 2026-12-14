@@ -1,0 +1,14 @@
+id = "akai"
+name = "Akai Server Suite"
+version = "0.1.0"
+api = "0.2"
+side = "server"
+capabilities = ["registries"]
+description = "Pure server-side all-in-one Horizon 26.3 mod: QuickShulker, QuickVillager, TPA/Home/Warp/RTP + SQLite, Servux, Syncmatica."
+authors = ["Sayayai"]
+license = "MIT"
+
+[native]
+game = "26.3"
+horizon = "9fee16fd0c1ce131fb59a4d8feb5091308cee81d"
+mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"

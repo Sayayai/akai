@@ -1,0 +1,6 @@
+.horizon/
+target/
+*.hmod
+*.db
+*.db-wal
+*.db-shm
