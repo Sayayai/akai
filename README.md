@@ -31,3 +31,28 @@ Build a source-only `.hmod` archive containing strictly `horizon-mod.toml`, `Car
 ```bash
 ./scripts/pack-hmod.sh dist/akai-0.1.0.hmod
 ```
+
+## Live-Server E2E Testing (All 5 Modules)
+
+1. **Prepare environment** (idempotent; also configured automatically via `.agents/environment.json` for Antigravity cloud sessions):
+   ```bash
+   bash scripts/setup-devbox-env.sh
+   ```
+2. **Run Rust unit & integration tests (58 cases)**:
+   ```bash
+   cargo +1.99.1 test
+   ```
+3. **Run full 5-module live `horizon-server` E2E** (Stage 1 smoke/WAL/reload, Servux 5-channel + Syncmatica live TCP protocol 777, Stage 2 dual-bot Teleport + QuickVillager villager/zombie_villager pickup, Stage 3 `--offscreen` QuickShulker anti-dupe/anti-nesting/workstations):
+   ```bash
+   ulimit -s unlimited
+   xvfb-run -a python3 scripts/e2e/akai_live_e2e.py \
+     --bin-dir /tmp/horizon-bin/horizon-linux-x86_64 \
+     --akai-src . \
+     --server-sdk /tmp/horizon-server-sdk \
+     --resources /tmp/horizon-src/.local/horizon-client/26.3 \
+     --with-offscreen \
+     --report e2e-report.json \
+     --log-out e2e-server.log
+   ```
+   (Pass `--native-engine /path/to/horizon-engine` instead of `--server-sdk` to reuse an already-built native engine.)
+

@@ -4,8 +4,44 @@ use mod_api::{Compound, Tag};
 
 use crate::util::crypto::{base64_encode, java_uuid_from_bytes, uuid_to_int_array};
 
-/// Clean-room Mojang ResolvableProfile (`minecraft:profile`) builder backed strictly by
-/// server-configured texture hashes/URLs or deterministic synthetic UUIDs.
+/// Verified Mojang `textures.minecraft.net` skin hashes for default QuickVillager heads.
+/// Pure server-side `minecraft:profile` components render these directly on vanilla and Horizon clients.
+pub const DEFAULT_VILLAGER_TEXTURE: &str =
+    "126ec1ca185b47aad39f931db8b0a8500ded86a127a204886ed4b3783ad1775c";
+pub const DEFAULT_ZOMBIE_VILLAGER_TEXTURE: &str =
+    "75ab0527ecb313aab1413e65353aacd8672bc91e98b8a09c1a1ae78bb1db9681";
+pub const DEFAULT_WANDERING_TRADER_TEXTURE: &str =
+    "303fdd25763b3d475e09f8bf5a42e8683e48ab7323a3cc542bb8d99ae4b703b9";
+
+pub fn default_textures_map() -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    map.insert(
+        "minecraft:villager".to_string(),
+        DEFAULT_VILLAGER_TEXTURE.to_string(),
+    );
+    map.insert(
+        "minecraft:zombie_villager".to_string(),
+        DEFAULT_ZOMBIE_VILLAGER_TEXTURE.to_string(),
+    );
+    map.insert(
+        "minecraft:wandering_trader".to_string(),
+        DEFAULT_WANDERING_TRADER_TEXTURE.to_string(),
+    );
+    map
+}
+
+fn builtin_texture_for(entity_type: &str) -> Option<&'static str> {
+    match entity_type {
+        "minecraft:villager" | "villager" => Some(DEFAULT_VILLAGER_TEXTURE),
+        "minecraft:zombie_villager" | "zombie_villager" => Some(DEFAULT_ZOMBIE_VILLAGER_TEXTURE),
+        "minecraft:wandering_trader" | "wandering_trader" => Some(DEFAULT_WANDERING_TRADER_TEXTURE),
+        _ => None,
+    }
+}
+
+/// Clean-room Mojang ResolvableProfile (`minecraft:profile`) builder backed by
+/// server-configured texture hashes/URLs (with built-in Mojang defaults for villager,
+/// zombie_villager, and wandering_trader).
 pub fn resolve_profile_component(
     entity_type: &str,
     profession: Option<&str>,
@@ -32,7 +68,8 @@ pub fn resolve_profile_component(
     let raw_spec = key_candidates
         .into_iter()
         .flatten()
-        .find_map(|k| textures.get(&k).filter(|v| !v.trim().is_empty()).cloned())?;
+        .find_map(|k| textures.get(&k).filter(|v| !v.trim().is_empty()).cloned())
+        .or_else(|| builtin_texture_for(entity_type).map(str::to_string))?;
 
     let encoded_value = encode_skin_property(&raw_spec)?;
     let synthetic_uuid =
@@ -105,5 +142,29 @@ mod tests {
             panic!("missing properties");
         };
         assert_eq!(props.len(), 1);
+    }
+
+    #[test]
+    fn resolves_builtin_mojang_profiles_for_villager_and_zombie_villager() {
+        let empty = BTreeMap::new();
+        for (entity_type, expected_hash) in [
+            ("minecraft:villager", DEFAULT_VILLAGER_TEXTURE),
+            ("minecraft:zombie_villager", DEFAULT_ZOMBIE_VILLAGER_TEXTURE),
+            ("minecraft:wandering_trader", DEFAULT_WANDERING_TRADER_TEXTURE),
+        ] {
+            let profile = resolve_profile_component(entity_type, None, false, &empty)
+                .unwrap_or_else(|| panic!("missing builtin profile for {entity_type}"));
+            let Some(Tag::List(props)) = profile.get(&"properties".into()) else {
+                panic!("missing properties for {entity_type}");
+            };
+            let Some(Tag::Compound(prop)) = props.first() else {
+                panic!("empty properties for {entity_type}");
+            };
+            let Some(Tag::String(val)) = prop.get(&"value".into()) else {
+                panic!("missing value for {entity_type}");
+            };
+            let expected = encode_skin_property(expected_hash).unwrap();
+            assert_eq!(val.to_string_lossy(), expected);
+        }
     }
 }

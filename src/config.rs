@@ -141,7 +141,7 @@ impl Default for QuickVillagerConfig {
             max_trade_lore_lines: 10,
             max_nbt_bytes: 65_536,
             play_sounds: true,
-            textures: BTreeMap::new(),
+            textures: crate::modules::quick_villager::textures::default_textures_map(),
         }
     }
 }
