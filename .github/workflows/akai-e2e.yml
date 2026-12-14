@@ -56,10 +56,10 @@ jobs:
 
       - name: Fetch Horizon Mod SDK source (${{ env.SDK_TAG }})
         run: |
-          mkdir -p .horizon/sdk
+          mkdir -p .horizon/sdk/api
           curl -fsSL "https://github.com/${SDK_REPO}/releases/download/${SDK_TAG}/sdk.json" -o .horizon/sdk/sdk.json
           curl -fsSL "https://github.com/${SDK_REPO}/releases/download/${SDK_TAG}/api-source.tar.xz" -o /tmp/api-source.tar.xz
-          tar -xJf /tmp/api-source.tar.xz -C .horizon/sdk
+          tar -xJf /tmp/api-source.tar.xz -C .horizon/sdk/api
           rm -f /tmp/api-source.tar.xz
 
       - name: Run cargo test (unit + disk-backed integration tests)
