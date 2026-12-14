@@ -1,0 +1,156 @@
+name: Release Akai Native Server (amd64 & arm64)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag (e.g. v0.1)"
+        required: true
+        default: "v0.1"
+      sdk_repo:
+        description: "Horizonarm release repository"
+        required: false
+        default: "Sayayai/horizonarm"
+      sdk_tag:
+        description: "Horizon SDK release tag matching horizon-mod.toml"
+        required: false
+        default: "sdk-95beb8fa"
+
+permissions:
+  contents: write
+
+env:
+  SDK_REPO: ${{ inputs.sdk_repo || 'Sayayai/horizonarm' }}
+  SDK_TAG: ${{ inputs.sdk_tag || 'sdk-95beb8fa' }}
+  RUST_PIN: "1.99.1"
+
+jobs:
+  build-server:
+    name: Build Native Server (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            server_asset: horizon-server-linux-x86_64.tar.gz
+            server_dir: horizon-server-linux-x86_64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            server_asset: horizon-server-linux-arm64.tar.gz
+            server_dir: horizon-server-linux-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        run: |
+          git clone --depth=1 "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" .
+          git fetch --depth=1 origin "${{ github.sha }}" || true
+          git checkout "${{ github.sha }}" || true
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.release_tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Install pinned Rust toolchain (${{ env.RUST_PIN }})
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_PIN }}
+          targets: ${{ matrix.target }}
+
+      - name: Download Horizon Server & Prebuilt Server SDK (${{ env.SDK_TAG }} / ${{ matrix.arch }})
+        run: |
+          mkdir -p /tmp/horizon-srv /tmp/horizon-server-sdk
+          curl -fsSL "https://github.com/${SDK_REPO}/releases/download/${SDK_TAG}/${{ matrix.server_asset }}" -o /tmp/horizon-srv/server.tar.gz
+          tar -xzf /tmp/horizon-srv/server.tar.gz -C /tmp/horizon-srv
+          rm -f /tmp/horizon-srv/server.tar.gz
+
+          curl -fsSL "https://github.com/${SDK_REPO}/releases/download/${SDK_TAG}/runtime-${{ matrix.target }}-server.tar.xz" -o /tmp/horizon-server-sdk/runtime.tar.xz
+          curl -fsSL "https://github.com/${SDK_REPO}/releases/download/${SDK_TAG}/api-${{ matrix.target }}-server.tar.xz" -o /tmp/horizon-server-sdk/api.tar.xz
+          tar -xJf /tmp/horizon-server-sdk/runtime.tar.xz -C /tmp/horizon-server-sdk
+          tar -xJf /tmp/horizon-server-sdk/api.tar.xz -C /tmp/horizon-server-sdk
+          rm -f /tmp/horizon-server-sdk/*.tar.xz
+
+      - name: Build & package akai-server-${{ steps.meta.outputs.tag }}-linux-${{ matrix.arch }}.tar.gz
+        run: |
+          mkdir -p dist
+          bash scripts/package-release-server.sh \
+            "${{ steps.meta.outputs.tag }}" \
+            "${{ matrix.arch }}" \
+            "/tmp/horizon-srv/${{ matrix.server_dir }}" \
+            "/tmp/horizon-server-sdk" \
+            "dist/akai-server-${{ steps.meta.outputs.tag }}-linux-${{ matrix.arch }}.tar.gz"
+          ls -lh dist/
+
+      - name: Upload server bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: akai-server-${{ matrix.arch }}
+          path: dist/akai-server-*.tar.gz
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-server
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        run: |
+          git clone --depth=1 "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" .
+          git fetch --depth=1 origin "${{ github.sha }}" || true
+          git checkout "${{ github.sha }}" || true
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.release_tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Download amd64 & arm64 server bundles
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-in
+
+      - name: Pack source .hmod and generate SHA256SUMS.txt
+        run: |
+          mkdir -p release-assets
+          cp dist-in/akai-server-amd64/*.tar.gz release-assets/
+          cp dist-in/akai-server-arm64/*.tar.gz release-assets/
+          python3 scripts/e2e/akai_live_e2e.py --pack-only --akai-src . --hmod "release-assets/akai-${{ steps.meta.outputs.tag }}.hmod"
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          ls -lh release-assets/
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Create or update GitHub Release (${{ steps.meta.outputs.tag }})
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          NOTES="Prebuilt Horizon 26.3 (\`${SDK_TAG}\`) dedicated server bundles with Akai native server mod (QuickShulker, QuickVillager with built-in Mojang heads, Teleport Suite, Servux, Syncmatica) pre-compiled for **Linux amd64** and **Linux arm64**.
+
+          ### Quick Start
+          1. Extract \`akai-server-${TAG}-linux-<arch>.tar.gz\`
+          2. Import your prepared Minecraft 26.3 resources: \`./horizon-server --dir . import-resources /path/to/26.3-resources\`
+          3. Run \`./start.sh\` (Akai loads automatically; no Rust/Java/client mod required)."
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+          else
+            gh release create "${TAG}" release-assets/* \
+              --title "Akai Server ${TAG} (Horizon 26.3 · amd64 & arm64)" \
+              --notes "${NOTES}"
+          fi
