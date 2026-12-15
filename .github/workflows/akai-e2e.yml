@@ -63,15 +63,3 @@ jobs:
       - name: 运行 cargo test（单元测试 + 磁盘集成测试）
         run: cargo test --verbose
 
-      - name: 打包源码 akai-0.1.0.hmod
-        run: |
-          mkdir -p dist
-          python3 scripts/e2e/akai_live_e2e.py --pack-only --akai-src . --hmod dist/akai-0.1.0.hmod
-          ls -lh dist/akai-0.1.0.hmod
-
-      - name: 上传 .hmod 构建产物
-        uses: actions/upload-artifact@v7
-        with:
-          name: akai-hmod
-          path: dist/akai-0.1.0.hmod
-
