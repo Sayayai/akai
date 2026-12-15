@@ -197,7 +197,10 @@ def build_native_server_engine(
         src_file = akai_src / fixed
         if src_file.is_file():
             shutil.copy2(src_file, stage / fixed)
-    shutil.copytree(akai_src / "src", stage / "src")
+    for sub_name in ("src", "quick_shulker", "quick_villager", "servux", "syncmatica", "teleport", "lang"):
+        sub_dir = akai_src / sub_name
+        if sub_dir.is_dir():
+            shutil.copytree(sub_dir, stage / sub_name)
 
     # Stage Cargo.toml as dylib without source horizon-mod-api (supplied via SDK --extern)
     cargo_lines: list[str] = []
@@ -314,7 +317,10 @@ os.execv(rustc, [rustc, *rest])
     mod_pkg.mkdir(parents=True, exist_ok=True)
     for fixed in ("horizon-mod.toml", "Cargo.toml", "README.md"):
         shutil.copy2(akai_src / fixed, mod_pkg / fixed)
-    shutil.copytree(akai_src / "src", mod_pkg / "src")
+    for sub_name in ("src", "quick_shulker", "quick_villager", "servux", "syncmatica", "teleport", "lang"):
+        sub_dir = akai_src / sub_name
+        if sub_dir.is_dir():
+            shutil.copytree(sub_dir, mod_pkg / sub_name)
     return out_engine_dir / "horizon-engine"
 
 
