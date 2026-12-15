@@ -1,4 +1,3 @@
-use crate::util::i18n::is_zh;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -913,7 +912,7 @@ impl ExchangeEngine {
             let _ = w.write_utf(key, 32_767);
             send_sync(sink, uuid, PacketType::Message, &w.into_bytes());
         } else {
-            let msg = if is_zh() { format!("Syncmatica 提示（{}）：{key}", msg_type.as_str()) } else { format!("Syncmatica {}: {key}", msg_type.as_str()) };
+            let msg = crate::util::i18n::fmt("syncmatica.notice", &[("msg_type", msg_type.as_str()), ("key", key)]);
             sink.tell_warn(uuid, &cfg.general.message_prefix, &msg);
         }
     }

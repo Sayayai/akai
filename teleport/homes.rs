@@ -1,4 +1,4 @@
-use crate::util::i18n::{is_zh, tr};
+use crate::util::i18n;
 use mod_api::{PlayerRef, ServerHost};
 
 use crate::config::AkaiConfig;
@@ -14,22 +14,22 @@ use super::engine::{TeleportEngine, TeleportTarget, capture_player_position};
 
 pub const RESERVED_NAMES: &[&str] = &["set", "tp", "delete", "list", "edit", "all"];
 
-pub fn validate_point_name(name: &str, max_len: usize, restrict_names: bool) -> Result<(), &'static str> {
+pub fn validate_point_name(name: &str, max_len: usize, restrict_names: bool) -> Result<(), String> {
     if name.is_empty() {
-        return Err(tr("名称不能为空。", "Name cannot be empty."));
+        return Err(i18n::get("teleport.home.name_empty"));
     }
     if name.len() > max_len {
-        return Err(tr("名称超过了允许的最大长度。", "Name exceeds maximum configured length."));
+        return Err(i18n::get("teleport.home.name_too_long"));
     }
     if RESERVED_NAMES.iter().any(|r| r.eq_ignore_ascii_case(name)) {
-        return Err(tr("该名称为保留关键字（set、tp、delete、list、edit、all）。", "That name is a reserved keyword (set, tp, delete, list, edit, all)."));
+        return Err(i18n::get("teleport.home.name_reserved"));
     }
     if restrict_names
         && !name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
     {
-        return Err(tr("名称只能包含字母、数字、下划线和连字符。", "Name may only contain letters, numbers, underscores, and hyphens."));
+        return Err(i18n::get("teleport.home.name_invalid_chars"));
     }
     Ok(())
 }
@@ -44,11 +44,11 @@ pub fn handle_sethome(
 ) {
     let prefix = &cfg.general.message_prefix;
     if !cfg.home.enabled {
-        let _ = caller.tell(host, text::error(prefix, tr("家（Home）功能已禁用。", "Homes are disabled.")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.home.disabled")));
         return;
     }
     if !permissions::has_perm(host, caller, &HOME_SET) {
-        let _ = caller.tell(host, text::error(prefix, tr("你没有权限设置家。", "No permission to set homes.")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.home.no_set_permission")));
         return;
     }
 
@@ -59,7 +59,7 @@ pub fn handle_sethome(
     }
 
     let Some(pos) = capture_player_position(host, caller) else {
-        let _ = caller.tell(host, text::error(prefix, tr("无法获取当前位置。", "Position unavailable.")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get("common.position_unavailable")));
         return;
     };
     if !cfg.home.allowed_worlds.is_empty()
@@ -71,7 +71,7 @@ pub fn handle_sethome(
     {
         let _ = caller.tell(
             host,
-            text::error(prefix, tr("当前维度不允许设置家。", "Homes cannot be set in this dimension.")),
+            text::error(prefix, &i18n::get("teleport.home.restricted_dimension")),
         );
         return;
     }
@@ -96,26 +96,26 @@ pub fn handle_sethome(
     ) {
         Ok(UpsertHomeResult::Created) => {
             cache.refresh_player_homes(db, caller.uuid());
-            let _ = caller.tell(host, text::success(prefix, if is_zh() { format!("已创建家 '{name}'。") } else { format!("Home '{name}' created.") }));
+            let _ = caller.tell(host, text::success(prefix, i18n::fmt("teleport.home.created", &[("name", name)])));
         }
         Ok(UpsertHomeResult::Updated) => {
             cache.refresh_player_homes(db, caller.uuid());
-            let _ = caller.tell(host, text::success(prefix, if is_zh() { format!("已更新家 '{name}' 的位置。") } else { format!("Home '{name}' updated.") }));
+            let _ = caller.tell(host, text::success(prefix, i18n::fmt("teleport.home.updated", &[("name", name)])));
         }
         Ok(UpsertHomeResult::LimitReached { max }) => {
             let _ = caller.tell(
                 host,
-                text::warn(prefix, if is_zh() { format!("你的家数量已达上限（{max} 个）。") } else { format!("You have reached your home limit ({max}).") }),
+                text::warn(prefix, i18n::fmt("teleport.home.limit_reached", &[("max", &max.to_string())])),
             );
         }
         Ok(UpsertHomeResult::AlreadyExists) => {
             let _ = caller.tell(
                 host,
-                text::warn(prefix, if is_zh() { format!("家 '{name}' 已存在（当前禁止覆盖）。") } else { format!("Home '{name}' already exists (overwrite disabled).") }),
+                text::warn(prefix, i18n::fmt("teleport.home.already_exists", &[("name", name)])),
             );
         }
         Err(e) => {
-            let _ = caller.tell(host, text::error(prefix, if is_zh() { format!("数据库错误：{e}") } else { format!("Database error: {e}") }));
+            let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
         }
     }
 }
@@ -130,11 +130,11 @@ pub fn handle_delhome(
 ) {
     let prefix = &cfg.general.message_prefix;
     if !cfg.home.enabled {
-        let _ = caller.tell(host, text::error(prefix, tr("家（Home）功能已禁用。", "Homes are disabled.")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.home.disabled")));
         return;
     }
     if !permissions::has_perm(host, caller, &HOME_DELETE) {
-        let _ = caller.tell(host, text::error(prefix, tr("你没有权限删除家。", "No permission to delete homes.")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.home.no_delete_permission")));
         return;
     }
     if name.eq_ignore_ascii_case("all") {
@@ -143,11 +143,11 @@ pub fn handle_delhome(
                 cache.refresh_player_homes(db, caller.uuid());
                 let _ = caller.tell(
                     host,
-                    text::success(prefix, if is_zh() { format!("已删除 {count} 个家。") } else { format!("Deleted {count} home(s).") }),
+                    text::success(prefix, i18n::fmt("teleport.home.deleted_all", &[("count", &count.to_string())])),
                 );
             }
             Err(e) => {
-                let _ = caller.tell(host, text::error(prefix, if is_zh() { format!("数据库错误：{e}") } else { format!("Database error: {e}") }));
+                let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
             }
         }
         return;
@@ -156,13 +156,13 @@ pub fn handle_delhome(
     match db.delete_home(caller.uuid(), name, cfg.home.case_insensitive) {
         Ok(true) => {
             cache.refresh_player_homes(db, caller.uuid());
-            let _ = caller.tell(host, text::success(prefix, if is_zh() { format!("已删除家 '{name}'。") } else { format!("Home '{name}' deleted.") }));
+            let _ = caller.tell(host, text::success(prefix, i18n::fmt("teleport.home.deleted", &[("name", name)])));
         }
         Ok(false) => {
-            let _ = caller.tell(host, text::warn(prefix, if is_zh() { format!("未找到名为 '{name}' 的家。") } else { format!("Home '{name}' not found.") }));
+            let _ = caller.tell(host, text::warn(prefix, i18n::fmt("teleport.home.not_found", &[("name", name)])));
         }
         Err(e) => {
-            let _ = caller.tell(host, text::error(prefix, if is_zh() { format!("数据库错误：{e}") } else { format!("Database error: {e}") }));
+            let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
         }
     }
 }
@@ -176,32 +176,32 @@ pub fn handle_homes_list(
 ) {
     let prefix = &cfg.general.message_prefix;
     if !cfg.home.enabled {
-        let _ = caller.tell(host, text::error(prefix, tr("家（Home）功能已禁用。", "Homes are disabled.")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.home.disabled")));
         return;
     }
     if !permissions::has_perm(host, caller, &HOME_LIST) {
-        let _ = caller.tell(host, text::error(prefix, tr("你没有权限执行此操作。", "No permission.")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get("common.no_permission")));
         return;
     }
 
     let (target_uuid, display_owner) = match owner_filter {
         Some(owner_name) => {
             if !permissions::has_perm(host, caller, &HOME_OTHER) {
-                let _ = caller.tell(host, text::error(prefix, tr("你没有权限查看其他玩家的家。", "No permission to view others' homes.")));
+                let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.home.no_others_view_permission")));
                 return;
             }
             match db.find_player_by_name(owner_name) {
                 Ok(Some(rec)) => match parse_uuid(&rec.uuid) {
                     Some(u) => (u, rec.last_name),
                     None => {
-                        let _ = caller.tell(host, text::error(prefix, tr("玩家 UUID 记录无效。", "Invalid player UUID record.")));
+                        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.home.invalid_uuid_record")));
                         return;
                     }
                 },
                 _ => {
                     let _ = caller.tell(
                         host,
-                        text::warn(prefix, if is_zh() { format!("未找到玩家 '{owner_name}'。") } else { format!("Player '{owner_name}' not found.") }),
+                        text::warn(prefix, i18n::fmt("teleport.home.player_not_found", &[("name", owner_name)])),
                     );
                     return;
                 }
@@ -213,17 +213,17 @@ pub fn handle_homes_list(
     let homes = match db.list_homes(target_uuid) {
         Ok(list) => list,
         Err(e) => {
-            let _ = caller.tell(host, text::error(prefix, if is_zh() { format!("数据库错误：{e}") } else { format!("Database error: {e}") }));
+            let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
             return;
         }
     };
 
     if homes.is_empty() {
-        let _ = caller.tell(host, text::info(prefix, tr("尚未保存任何家。", "No homes saved.")));
+        let _ = caller.tell(host, text::info(prefix, &i18n::get("teleport.home.empty")));
         return;
     }
 
-    let mut msg = text::prefixed(prefix, if is_zh() { format!("{display_owner} 的家列表（共 {} 个）：", homes.len()) } else { format!("{display_owner} homes ({}): ", homes.len()) }, "gold");
+    let mut msg = text::prefixed(prefix, i18n::fmt("teleport.home.list_header", &[("owner", &display_owner), ("count", &homes.len().to_string())]), "gold");
     for (idx, h) in homes.iter().enumerate() {
         if idx > 0 {
             msg = msg.append(text::colored(", ", "gray"));
@@ -258,7 +258,7 @@ pub fn handle_home_command(
 ) {
     let prefix = &cfg.general.message_prefix;
     if !cfg.home.enabled {
-        let _ = caller.tell(host, text::error(prefix, tr("家（Home）功能已禁用。", "Homes are disabled.")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.home.disabled")));
         return;
     }
 
@@ -301,7 +301,7 @@ pub fn handle_home_command(
         _ => {
             let _ = caller.tell(
                 host,
-                text::warn(prefix, tr("用法：/home [名称 | set <名称> | delete <名称> | list]", "Usage: /home [name | set <name> | delete <name> | list]")),
+                text::warn(prefix, &i18n::get("teleport.home.usage")),
             );
         }
     }
@@ -317,25 +317,25 @@ fn tp_to_home(
 ) {
     let prefix = &cfg.general.message_prefix;
     if !permissions::has_perm(host, caller, &HOME_TP) {
-        let _ = caller.tell(host, text::error(prefix, tr("你没有权限执行此操作。", "No permission.")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get("common.no_permission")));
         return;
     }
 
     let (owner_uuid, home_name, label) = if let Some((owner_name, hname)) = raw.split_once(':') {
         if !permissions::has_perm(host, caller, &HOME_OTHER) {
-            let _ = caller.tell(host, text::error(prefix, tr("你没有权限传送至其他玩家的家。", "No permission for other players' homes.")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.home.no_others_tp_permission")));
             return;
         }
         match db.find_player_by_name(owner_name) {
             Ok(Some(rec)) => match parse_uuid(&rec.uuid) {
                 Some(u) => (u, hname, format!("{}:{}", rec.last_name, hname)),
                 None => {
-                    let _ = caller.tell(host, text::error(prefix, tr("无效的玩家 UUID。", "Invalid player UUID.")));
+                    let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.home.invalid_uuid")));
                     return;
                 }
             },
             _ => {
-                let _ = caller.tell(host, text::warn(prefix, if is_zh() { format!("未找到玩家 '{owner_name}'。") } else { format!("Player '{owner_name}' not found.") }));
+                let _ = caller.tell(host, text::warn(prefix, i18n::fmt("teleport.home.player_not_found", &[("name", owner_name)])));
                 return;
             }
         }
@@ -355,14 +355,14 @@ fn tp_to_home(
                 cfg.home.cooldown_seconds,
                 &BYPASS_CD_HOME,
                 true,
-                if is_zh() { format!("已传送至家 '{label}'。") } else { format!("Teleported to home '{label}'.") },
+                i18n::fmt("teleport.home.teleported", &[("name", &label)]),
             );
         }
         Ok(None) => {
-            let _ = caller.tell(host, text::warn(prefix, if is_zh() { format!("未找到名为 '{label}' 的家。") } else { format!("Home '{label}' not found.") }));
+            let _ = caller.tell(host, text::warn(prefix, i18n::fmt("teleport.home.not_found", &[("name", &label)])));
         }
         Err(e) => {
-            let _ = caller.tell(host, text::error(prefix, if is_zh() { format!("数据库错误：{e}") } else { format!("Database error: {e}") }));
+            let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
         }
     }
 }

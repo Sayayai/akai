@@ -1,4 +1,4 @@
-use crate::util::i18n::{is_zh, tr};
+use crate::util::i18n::{self, is_zh};
 use mod_api::{PlayerRef, ServerHost};
 
 use crate::config::AkaiConfig;
@@ -23,11 +23,11 @@ pub fn handle_setwarp(
 ) {
     let prefix = &cfg.general.message_prefix;
     if !cfg.warp.enabled {
-        let _ = caller.tell(host, text::error(prefix, tr("公开地标（Warp）功能已禁用。", "Warps are disabled.")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.warp.disabled")));
         return;
     }
     if !permissions::has_perm(host, caller, &WARP_SET) {
-        let _ = caller.tell(host, text::error(prefix, tr("你没有权限创建公开地标。", "No permission to create warps.")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.warp.no_create_permission")));
         return;
     }
     if let Err(reason) = validate_point_name(name, cfg.warp.max_name_length, cfg.warp.restrict_names) {
@@ -52,7 +52,7 @@ pub fn handle_setwarp(
     }
 
     let Some(pos) = capture_player_position(host, caller) else {
-        let _ = caller.tell(host, text::error(prefix, tr("无法获取当前位置。", "Position unavailable.")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get("common.position_unavailable")));
         return;
     };
     if !cfg.warp.allowed_worlds.is_empty()
@@ -64,7 +64,7 @@ pub fn handle_setwarp(
     {
         let _ = caller.tell(
             host,
-            text::error(prefix, tr("当前维度不允许创建公开地标。", "Warps cannot be set in this dimension.")),
+            text::error(prefix, &i18n::get("teleport.warp.restricted_dimension")),
         );
         return;
     }
@@ -98,32 +98,32 @@ pub fn handle_setwarp(
     ) {
         Ok(UpsertWarpResult::Created) => {
             cache.reload_warps(db);
-            let _ = caller.tell(host, text::success(prefix, if is_zh() { format!("已创建公开地标 '{name}'。") } else { format!("Public warp '{name}' created.") }));
+            let _ = caller.tell(host, text::success(prefix, i18n::fmt("teleport.warp.created", &[("name", name)])));
         }
         Ok(UpsertWarpResult::Updated) => {
             cache.reload_warps(db);
-            let _ = caller.tell(host, text::success(prefix, if is_zh() { format!("已更新公开地标 '{name}'。") } else { format!("Public warp '{name}' updated.") }));
+            let _ = caller.tell(host, text::success(prefix, i18n::fmt("teleport.warp.updated", &[("name", name)])));
         }
         Ok(UpsertWarpResult::LimitReached { max }) => {
             let _ = caller.tell(
                 host,
-                text::warn(prefix, if is_zh() { format!("你创建的地标数量已达上限（{max} 个）。") } else { format!("You have reached your warp limit ({max}).") }),
+                text::warn(prefix, i18n::fmt("teleport.warp.limit_reached", &[("max", &max.to_string())])),
             );
         }
         Ok(UpsertWarpResult::AlreadyExists) => {
             let _ = caller.tell(
                 host,
-                text::warn(prefix, if is_zh() { format!("公开地标 '{name}' 已存在。") } else { format!("Warp '{name}' already exists.") }),
+                text::warn(prefix, i18n::fmt("teleport.warp.already_exists", &[("name", name)])),
             );
         }
         Ok(UpsertWarpResult::NotOwner) => {
             let _ = caller.tell(
                 host,
-                text::error(prefix, if is_zh() { format!("公开地标 '{name}' 属于其他玩家。") } else { format!("Warp '{name}' belongs to another player.") }),
+                text::error(prefix, i18n::fmt("teleport.warp.belongs_to_other", &[("name", name)])),
             );
         }
         Err(e) => {
-            let _ = caller.tell(host, text::error(prefix, if is_zh() { format!("数据库错误：{e}") } else { format!("Database error: {e}") }));
+            let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
         }
     }
 }
@@ -138,28 +138,28 @@ pub fn handle_delwarp(
 ) {
     let prefix = &cfg.general.message_prefix;
     if !cfg.warp.enabled {
-        let _ = caller.tell(host, text::error(prefix, tr("公开地标（Warp）功能已禁用。", "Warps are disabled.")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.warp.disabled")));
         return;
     }
     let can_delete_any = permissions::has_perm(host, caller, &WARP_DELETE_ANY);
     let can_delete_own = permissions::has_perm(host, caller, &WARP_DELETE_OWN);
     if !can_delete_any && !can_delete_own {
-        let _ = caller.tell(host, text::error(prefix, tr("你没有权限删除公开地标。", "No permission to delete warps.")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.warp.no_delete_permission")));
         return;
     }
 
     if name.eq_ignore_ascii_case("all") {
         if !can_delete_any {
-            let _ = caller.tell(host, text::error(prefix, tr("只有管理员才能删除全部地标。", "Only administrators can delete all warps.")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.warp.only_admin_delete_all")));
             return;
         }
         match db.delete_all_warps() {
             Ok(n) => {
                 cache.reload_warps(db);
-                let _ = caller.tell(host, text::success(prefix, if is_zh() { format!("已删除 {n} 个公开地标。") } else { format!("Deleted {n} warp(s).") }));
+                let _ = caller.tell(host, text::success(prefix, i18n::fmt("teleport.warp.deleted_all", &[("count", &n.to_string())])));
             }
             Err(e) => {
-                let _ = caller.tell(host, text::error(prefix, if is_zh() { format!("数据库错误：{e}") } else { format!("Database error: {e}") }));
+                let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
             }
         }
         return;
@@ -169,19 +169,19 @@ pub fn handle_delwarp(
     match db.delete_warp(caller.uuid(), name, allow_any, cfg.warp.case_insensitive) {
         Ok(DeleteWarpResult::Deleted) => {
             cache.reload_warps(db);
-            let _ = caller.tell(host, text::success(prefix, if is_zh() { format!("已删除公开地标 '{name}'。") } else { format!("Warp '{name}' deleted.") }));
+            let _ = caller.tell(host, text::success(prefix, i18n::fmt("teleport.warp.deleted", &[("name", name)])));
         }
         Ok(DeleteWarpResult::NotFound) => {
-            let _ = caller.tell(host, text::warn(prefix, if is_zh() { format!("未找到公开地标 '{name}'。") } else { format!("Warp '{name}' not found.") }));
+            let _ = caller.tell(host, text::warn(prefix, i18n::fmt("teleport.warp.not_found", &[("name", name)])));
         }
         Ok(DeleteWarpResult::NotOwner) => {
             let _ = caller.tell(
                 host,
-                text::error(prefix, if is_zh() { format!("只有创建者或管理员才能删除地标 '{name}'。") } else { format!("Only the creator or OP may delete warp '{name}'.") }),
+                text::error(prefix, i18n::fmt("teleport.warp.only_creator_or_op_delete", &[("name", name)])),
             );
         }
         Err(e) => {
-            let _ = caller.tell(host, text::error(prefix, if is_zh() { format!("数据库错误：{e}") } else { format!("Database error: {e}") }));
+            let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
         }
     }
 }
@@ -197,13 +197,13 @@ pub fn handle_edit_warp(
 ) {
     let prefix = &cfg.general.message_prefix;
     if !cfg.warp.enabled {
-        let _ = caller.tell(host, text::error(prefix, tr("公开地标（Warp）功能已禁用。", "Warps are disabled.")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.warp.disabled")));
         return;
     }
     let can_any = permissions::has_perm(host, caller, &WARP_EDIT_ANY);
     let can_own = permissions::has_perm(host, caller, &WARP_EDIT_OWN);
     if !can_any && !can_own {
-        let _ = caller.tell(host, text::error(prefix, tr("你没有权限编辑公开地标。", "No permission to edit warps.")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.warp.no_edit_permission")));
         return;
     }
     if description.len() > cfg.warp.max_description_length {
@@ -232,20 +232,20 @@ pub fn handle_edit_warp(
             cache.reload_warps(db);
             let _ = caller.tell(
                 host,
-                text::success(prefix, if is_zh() { format!("已更新地标 '{name}' 的描述。") } else { format!("Updated description of warp '{name}'.") }),
+                text::success(prefix, i18n::fmt("teleport.warp.edited", &[("name", name)])),
             );
         }
         Ok(DeleteWarpResult::NotFound) => {
-            let _ = caller.tell(host, text::warn(prefix, if is_zh() { format!("未找到公开地标 '{name}'。") } else { format!("Warp '{name}' not found.") }));
+            let _ = caller.tell(host, text::warn(prefix, i18n::fmt("teleport.warp.not_found", &[("name", name)])));
         }
         Ok(DeleteWarpResult::NotOwner) => {
             let _ = caller.tell(
                 host,
-                text::error(prefix, if is_zh() { format!("只有创建者或管理员才能编辑地标 '{name}'。") } else { format!("Only the creator or OP may edit warp '{name}'.") }),
+                text::error(prefix, i18n::fmt("teleport.warp.only_creator_or_op_edit", &[("name", name)])),
             );
         }
         Err(e) => {
-            let _ = caller.tell(host, text::error(prefix, if is_zh() { format!("数据库错误：{e}") } else { format!("Database error: {e}") }));
+            let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
         }
     }
 }
@@ -258,27 +258,27 @@ pub fn handle_warps_list(
 ) {
     let prefix = &cfg.general.message_prefix;
     if !cfg.warp.enabled {
-        let _ = caller.tell(host, text::error(prefix, tr("公开地标（Warp）功能已禁用。", "Warps are disabled.")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.warp.disabled")));
         return;
     }
     if !permissions::has_perm(host, caller, &WARP_LIST) {
-        let _ = caller.tell(host, text::error(prefix, tr("你没有权限执行此操作。", "No permission.")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get("common.no_permission")));
         return;
     }
 
     let warps = match db.list_warps() {
         Ok(list) => list,
         Err(e) => {
-            let _ = caller.tell(host, text::error(prefix, if is_zh() { format!("数据库错误：{e}") } else { format!("Database error: {e}") }));
+            let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
             return;
         }
     };
     if warps.is_empty() {
-        let _ = caller.tell(host, text::info(prefix, tr("当前暂无公开地标。", "No public warps available.")));
+        let _ = caller.tell(host, text::info(prefix, &i18n::get("teleport.warp.empty")));
         return;
     }
 
-    let mut msg = text::prefixed(prefix, if is_zh() { format!("公开地标列表（共 {} 个）：", warps.len()) } else { format!("Public warps ({}): ", warps.len()) }, "gold");
+    let mut msg = text::prefixed(prefix, i18n::fmt("teleport.warp.list_header", &[("count", &warps.len().to_string())]), "gold");
     for (idx, w) in warps.iter().enumerate() {
         if idx > 0 {
             msg = msg.append(text::colored(", ", "gray"));
@@ -320,7 +320,7 @@ pub fn handle_warp_command(
 ) {
     let prefix = &cfg.general.message_prefix;
     if !cfg.warp.enabled {
-        let _ = caller.tell(host, text::error(prefix, tr("公开地标（Warp）功能已禁用。", "Warps are disabled.")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.warp.disabled")));
         return;
     }
 
@@ -332,7 +332,7 @@ pub fn handle_warp_command(
     let sub = args[0];
     if sub.eq_ignore_ascii_case("set") {
         if args.len() < 2 {
-            let _ = caller.tell(host, text::warn(prefix, tr("用法：/warp set <地标名> [描述]", "Usage: /warp set <name> [description]")));
+            let _ = caller.tell(host, text::warn(prefix, &i18n::get("teleport.warp.usage_set")));
             return;
         }
         let desc = (args.len() > 2).then(|| args[2..].join(" "));
@@ -341,7 +341,7 @@ pub fn handle_warp_command(
     }
     if sub.eq_ignore_ascii_case("delete") {
         if args.len() < 2 {
-            let _ = caller.tell(host, text::warn(prefix, tr("用法：/warp delete <地标名>", "Usage: /warp delete <name>")));
+            let _ = caller.tell(host, text::warn(prefix, &i18n::get("teleport.warp.usage_delete")));
             return;
         }
         handle_delwarp(host, db, cache, cfg, caller, args[1]);
@@ -349,7 +349,7 @@ pub fn handle_warp_command(
     }
     if sub.eq_ignore_ascii_case("edit") {
         if args.len() < 3 {
-            let _ = caller.tell(host, text::warn(prefix, tr("用法：/warp edit <地标名> <描述>", "Usage: /warp edit <name> <description>")));
+            let _ = caller.tell(host, text::warn(prefix, &i18n::get("teleport.warp.usage_edit")));
             return;
         }
         let desc = args[2..].join(" ");
@@ -358,7 +358,7 @@ pub fn handle_warp_command(
     }
     if sub.eq_ignore_ascii_case("tp") {
         if args.len() < 2 {
-            let _ = caller.tell(host, text::warn(prefix, tr("用法：/warp tp <地标名>", "Usage: /warp tp <name>")));
+            let _ = caller.tell(host, text::warn(prefix, &i18n::get("teleport.warp.usage_tp")));
             return;
         }
         tp_to_warp(host, db, cfg, engine, caller, args[1]);
@@ -370,7 +370,7 @@ pub fn handle_warp_command(
     } else {
         let _ = caller.tell(
             host,
-            text::warn(prefix, tr("用法：/warp [地标名 | set | delete | edit | list]", "Usage: /warp [name | set | delete | edit | list]")),
+            text::warn(prefix, &i18n::get("teleport.warp.usage")),
         );
     }
 }
@@ -385,7 +385,7 @@ fn tp_to_warp(
 ) {
     let prefix = &cfg.general.message_prefix;
     if !permissions::has_perm(host, caller, &WARP_TP) {
-        let _ = caller.tell(host, text::error(prefix, tr("你没有权限执行此操作。", "No permission.")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get("common.no_permission")));
         return;
     }
     match db.get_warp(name, cfg.warp.case_insensitive) {
@@ -400,14 +400,14 @@ fn tp_to_warp(
                 cfg.warp.cooldown_seconds,
                 &BYPASS_CD_WARP,
                 true,
-                if is_zh() { format!("已传送至公开地标 '{}'。", warp.name) } else { format!("Teleported to warp '{}'.", warp.name) },
+                i18n::fmt("teleport.warp.teleported", &[("name", &warp.name)]),
             );
         }
         Ok(None) => {
-            let _ = caller.tell(host, text::warn(prefix, if is_zh() { format!("未找到公开地标 '{name}'。") } else { format!("Warp '{name}' not found.") }));
+            let _ = caller.tell(host, text::warn(prefix, i18n::fmt("teleport.warp.not_found", &[("name", name)])));
         }
         Err(e) => {
-            let _ = caller.tell(host, text::error(prefix, if is_zh() { format!("数据库错误：{e}") } else { format!("Database error: {e}") }));
+            let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
         }
     }
 }

@@ -1,4 +1,3 @@
-use crate::util::i18n::tr;
 use mod_api::{Compound, Host, Identifier, ItemStack, Tag};
 
 use crate::config::QuickVillagerConfig;
@@ -113,7 +112,7 @@ pub fn encode_villager_item_core(
     cfg: &QuickVillagerConfig,
 ) -> Result<(ItemStack, mod_api::Text, Vec<mod_api::Text>), String> {
     if contains_nested_quick_villager(&Tag::Compound(raw_nbt.clone()), 0) {
-        return Err(tr("实体背包内包含嵌套的快捷村民物品，禁止收起。", "entity inventory holds nested QuickVillager item").to_string());
+        return Err(crate::util::i18n::get("quick_villager.nested_item_error"));
     }
 
     let sanitized = sanitize_entity_nbt(raw_nbt);

@@ -455,7 +455,7 @@ impl ConfigManager {
             default_cfg
         };
 
-        crate::util::i18n::set_language(&cfg.general.language);
+        crate::util::i18n::reload_from_config(&path, &cfg.general.language);
         Ok(Self {
             path,
             current: RwLock::new(cfg),
@@ -480,7 +480,7 @@ impl ConfigManager {
         let parsed: AkaiConfig = toml::from_str(&text)
             .map_err(|e| format!("failed to parse config {}: {e}", self.path.display()))?;
         let sanitized = parsed.sanitized();
-        crate::util::i18n::set_language(&sanitized.general.language);
+        crate::util::i18n::reload_from_config(&self.path, &sanitized.general.language);
         *self.current.write().unwrap_or_else(|e| e.into_inner()) = sanitized.clone();
         Ok(sanitized)
     }
