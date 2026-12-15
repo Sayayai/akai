@@ -1,4 +1,4 @@
-use crate::util::i18n::{is_zh, tr};
+use crate::util::i18n;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -84,7 +84,7 @@ impl TpaManager {
                     host,
                     text::warn(
                         prefix,
-                        if is_zh() { format!("发给 {target_name} 的传送请求已过期。") } else { format!("Teleport request to {target_name} expired.") },
+                        i18n::fmt("teleport.tpa.expired_to", &[("name", &target_name)]),
                     ),
                 );
             }
@@ -102,7 +102,7 @@ impl TpaManager {
     ) {
         let prefix = &cfg.general.message_prefix;
         if !cfg.tpa.enabled {
-            let _ = caller.tell(host, text::error(prefix, tr("玩家互传（TPA）功能已禁用。", "TPA is currently disabled.")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.tpa.disabled")));
             return;
         }
         let perm = match direction {
@@ -110,7 +110,7 @@ impl TpaManager {
             TpaDirection::SummonHere => &TPAHERE_USE,
         };
         if !permissions::has_perm(host, caller, perm) {
-            let _ = caller.tell(host, text::error(prefix, tr("你没有权限执行此操作。", "No permission.")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get("common.no_permission")));
             return;
         }
         if cfg.tpa.cooldown_seconds > 0 && !is_cooldown_bypassed(host, caller, &BYPASS_CD_TPA) {
@@ -120,7 +120,7 @@ impl TpaManager {
                 let secs = (ms + 999) / 1000;
                 let _ = caller.tell(
                     host,
-                    text::warn(prefix, if is_zh() { format!("TPA 冷却中，剩余 {secs} 秒。") } else { format!("TPA cooldown active: {secs}s remaining.") }),
+                    text::warn(prefix, i18n::fmt("teleport.tpa.cooldown", &[("secs", &secs.to_string())])),
                 );
                 return;
             }
@@ -129,19 +129,19 @@ impl TpaManager {
         let Some(target) = host.players().player_by_name(target_name) else {
             let _ = caller.tell(
                 host,
-                text::error(prefix, if is_zh() { format!("玩家 '{target_name}' 当前不在线。") } else { format!("Player '{target_name}' is not online.") }),
+                text::error(prefix, i18n::fmt("teleport.tpa.player_offline", &[("name", target_name)])),
             );
             return;
         };
         if target.uuid() == caller.uuid() {
-            let _ = caller.tell(host, text::warn(prefix, tr("不能向自己发送传送请求。", "You cannot teleport to yourself.")));
+            let _ = caller.tell(host, text::warn(prefix, &i18n::get("teleport.tpa.self_request")));
             return;
         }
         if db.is_ignoring_tpa(target.uuid()).unwrap_or(false) {
             let tname = target.name(host).unwrap_or_else(|| target_name.to_string());
             let _ = caller.tell(
                 host,
-                text::warn(prefix, if is_zh() { format!("{tname} 已关闭传送请求接收。") } else { format!("{tname} has disabled teleport requests.") }),
+                text::warn(prefix, i18n::fmt("teleport.tpa.target_disabled", &[("name", &tname)])),
             );
             return;
         }
@@ -179,33 +179,33 @@ impl TpaManager {
                 prefix,
                 match direction {
                     TpaDirection::ToTarget => {
-                        if is_zh() { format!("已向 {resolved_target_name} 发送传送请求。") } else { format!("Teleport request sent to {resolved_target_name}.") }
+                        i18n::fmt("teleport.tpa.sent_to", &[("name", &resolved_target_name)])
                     }
                     TpaDirection::SummonHere => {
-                        if is_zh() { format!("已向 {resolved_target_name} 发送召唤传送请求。") } else { format!("Summon request sent to {resolved_target_name}.") }
+                        i18n::fmt("teleport.tpa.sent_here", &[("name", &resolved_target_name)])
                     }
                 },
             ),
         );
 
         let action_desc = match direction {
-            TpaDirection::ToTarget => if is_zh() { format!("{caller_name} 请求传送到你的位置。") } else { format!("{caller_name} wants to teleport to you. ") },
+            TpaDirection::ToTarget => i18n::fmt("teleport.tpa.incoming_to", &[("name", &caller_name)]),
             TpaDirection::SummonHere => {
-                if is_zh() { format!("{caller_name} 请求将你传送到 TA 的位置。") } else { format!("{caller_name} wants to summon you to their location. ") }
+                i18n::fmt("teleport.tpa.incoming_here", &[("name", &caller_name)])
             }
         };
         let mut msg = text::prefixed(prefix, action_desc, "yellow");
         msg = msg.append(text::clickable_command(
-            tr("[接受] ", "[Accept] "),
+            &i18n::get("teleport.tpa.accept_btn"),
             "green",
             &format!("/tpaccept {caller_name}"),
-            tr("点击接受该传送请求", "Click to accept teleport request"),
+            &i18n::get("teleport.tpa.accept_hover"),
         ));
         msg = msg.append(text::clickable_command(
-            tr("[拒绝]", "[Deny]"),
+            &i18n::get("teleport.tpa.deny_btn"),
             "red",
             &format!("/tpdeny {caller_name}"),
-            tr("点击拒绝该传送请求", "Click to deny teleport request"),
+            &i18n::get("teleport.tpa.deny_hover"),
         ));
         let _ = target.tell(host, msg);
     }
@@ -221,21 +221,21 @@ impl TpaManager {
     ) {
         let prefix = &cfg.general.message_prefix;
         if !permissions::has_perm(host, caller, &TPACCEPT_USE) {
-            let _ = caller.tell(host, text::error(prefix, tr("你没有权限执行此操作。", "No permission.")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get("common.no_permission")));
             return;
         }
         let Some(req) = self.pop_request(caller.uuid(), requester_filter) else {
-            let _ = caller.tell(host, text::warn(prefix, tr("当前没有待处理的传送请求。", "No pending teleport request.")));
+            let _ = caller.tell(host, text::warn(prefix, &i18n::get("teleport.tpa.no_pending")));
             return;
         };
         if Instant::now() >= req.expires_at {
-            let _ = caller.tell(host, text::warn(prefix, tr("该传送请求已过期。", "That teleport request has expired.")));
+            let _ = caller.tell(host, text::warn(prefix, &i18n::get("teleport.tpa.expired")));
             return;
         }
         let Some(requester) = host.player(req.requester) else {
             let _ = caller.tell(
                 host,
-                text::warn(prefix, if is_zh() { format!("{} 已离线。", req.requester_name) } else { format!("{} is no longer online.", req.requester_name) }),
+                text::warn(prefix, i18n::fmt("teleport.tpa.requester_offline", &[("name", &req.requester_name)])),
             );
             return;
         };
@@ -244,7 +244,7 @@ impl TpaManager {
             host,
             text::success(
                 prefix,
-                if is_zh() { format!("已接受来自 {} 的传送请求。", req.requester_name) } else { format!("Accepted teleport request from {}.", req.requester_name) },
+                i18n::fmt("teleport.tpa.accepted", &[("name", &req.requester_name)]),
             ),
         );
 
@@ -260,7 +260,7 @@ impl TpaManager {
                     cfg.tpa.cooldown_seconds,
                     &BYPASS_CD_TPA,
                     true,
-                    if is_zh() { format!("已传送至 {} 身边。", req.target_name) } else { format!("Teleported to {}.", req.target_name) },
+                    i18n::fmt("teleport.tpa.teleported_to", &[("name", &req.target_name)]),
                 );
             }
             TpaDirection::SummonHere => {
@@ -274,7 +274,7 @@ impl TpaManager {
                     cfg.tpa.cooldown_seconds,
                     &BYPASS_CD_TPA,
                     true,
-                    if is_zh() { format!("已传送至 {} 身边。", req.requester_name) } else { format!("Teleported to {}.", req.requester_name) },
+                    i18n::fmt("teleport.tpa.teleported_to", &[("name", &req.requester_name)]),
                 );
             }
         }
@@ -289,21 +289,21 @@ impl TpaManager {
     ) {
         let prefix = &cfg.general.message_prefix;
         if !permissions::has_perm(host, caller, &TPDENY_USE) {
-            let _ = caller.tell(host, text::error(prefix, tr("你没有权限执行此操作。", "No permission.")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get("common.no_permission")));
             return;
         }
         let Some(req) = self.pop_request(caller.uuid(), requester_filter) else {
-            let _ = caller.tell(host, text::warn(prefix, tr("当前没有可拒绝的传送请求。", "No pending teleport request to deny.")));
+            let _ = caller.tell(host, text::warn(prefix, &i18n::get("teleport.tpa.no_pending_deny")));
             return;
         };
         let _ = caller.tell(
             host,
-            text::info(prefix, if is_zh() { format!("已拒绝来自 {} 的传送请求。", req.requester_name) } else { format!("Denied request from {}.", req.requester_name) }),
+            text::info(prefix, i18n::fmt("teleport.tpa.denied", &[("name", &req.requester_name)])),
         );
         if let Some(requester) = host.player(req.requester) {
             let _ = requester.tell(
                 host,
-                text::warn(prefix, if is_zh() { format!("{} 拒绝了你的传送请求。", req.target_name) } else { format!("{} denied your teleport request.", req.target_name) }),
+                text::warn(prefix, i18n::fmt("teleport.tpa.denied_notify", &[("name", &req.target_name)])),
             );
         }
     }
@@ -317,7 +317,7 @@ impl TpaManager {
     ) {
         let prefix = &cfg.general.message_prefix;
         if !permissions::has_perm(host, caller, &TPACANCEL_USE) {
-            let _ = caller.tell(host, text::error(prefix, tr("你没有权限执行此操作。", "No permission.")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get("common.no_permission")));
             return;
         }
         let removed: Vec<TpaRequest> = {
@@ -344,7 +344,7 @@ impl TpaManager {
         };
 
         if removed.is_empty() {
-            let _ = caller.tell(host, text::warn(prefix, tr("没有找到你发出的待处理传送请求。", "No outgoing teleport request found.")));
+            let _ = caller.tell(host, text::warn(prefix, &i18n::get("teleport.tpa.no_outgoing")));
             return;
         }
         for r in removed {
@@ -353,30 +353,30 @@ impl TpaManager {
                     host,
                     text::info(
                         prefix,
-                        if is_zh() { format!("{} 取消了传送请求。", r.requester_name) } else { format!("{} cancelled their teleport request.", r.requester_name) },
+                        i18n::fmt("teleport.tpa.cancelled_notify", &[("name", &r.requester_name)]),
                     ),
                 );
             }
         }
-        let _ = caller.tell(host, text::success(prefix, tr("已取消待处理的传送请求。", "Cancelled pending teleport request(s).")));
+        let _ = caller.tell(host, text::success(prefix, &i18n::get("teleport.tpa.cancelled")));
     }
 
     pub fn cmd_tptoggle(&self, host: &mut dyn ServerHost, db: &Database, cfg: &AkaiConfig, caller: PlayerRef) {
         let prefix = &cfg.general.message_prefix;
         if !permissions::has_perm(host, caller, &TPTOGGLE_USE) {
-            let _ = caller.tell(host, text::error(prefix, tr("你没有权限执行此操作。", "No permission.")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get("common.no_permission")));
             return;
         }
         let cur = db.is_ignoring_tpa(caller.uuid()).unwrap_or(false);
         let next = !cur;
         if let Err(e) = db.set_ignoring_tpa(caller.uuid(), next) {
-            let _ = caller.tell(host, text::error(prefix, if is_zh() { format!("数据库错误：{e}") } else { format!("Database error: {e}") }));
+            let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
             return;
         }
         let msg = if next {
-            tr("已关闭 TPA 接收（将忽略其他玩家的传送请求）。", "TPA requests disabled (you will ignore incoming requests).")
+            &i18n::get("teleport.tpa.toggle_disabled")
         } else {
-            tr("已开启 TPA 接收。", "TPA requests enabled.")
+            &i18n::get("teleport.tpa.toggle_enabled")
         };
         let _ = caller.tell(host, text::success(prefix, msg));
     }

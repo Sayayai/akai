@@ -1,4 +1,4 @@
-use crate::util::i18n::{is_zh, tr};
+use crate::util::i18n;
 pub mod engine;
 pub mod homes;
 pub mod rtp;
@@ -93,30 +93,30 @@ impl TeleportModule {
     ) {
         let prefix = &cfg.general.message_prefix;
         if !cfg.teleport_common.enable_back {
-            let _ = caller.tell(host, text::error(prefix, tr("/back 功能已禁用。", "/back is disabled.")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.back.disabled")));
             return;
         }
         if !permissions::has_perm(host, caller, &BACK_USE)
             || !permissions::has_perm(host, caller, &BACK_PREVIOUS)
         {
-            let _ = caller.tell(host, text::error(prefix, tr("你没有权限执行此操作。", "No permission.")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get("common.no_permission")));
             return;
         }
         let pos = match db.get_last_position(caller.uuid()) {
             Ok(Some(p)) => p,
             Ok(None) => {
-                let _ = caller.tell(host, text::warn(prefix, tr("没有可返回的上一次位置记录。", "No previous location recorded.")));
+                let _ = caller.tell(host, text::warn(prefix, &i18n::get("teleport.back.no_previous")));
                 return;
             }
             Err(e) => {
-                let _ = caller.tell(host, text::error(prefix, if is_zh() { format!("数据库错误：{e}") } else { format!("Database error: {e}") }));
+                let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
                 return;
             }
         };
         if is_world_restricted(&pos.world, &cfg.teleport_common.back_restricted_worlds) {
             let _ = caller.tell(
                 host,
-                text::error(prefix, tr("无法返回至受限维度。", "Cannot return to a restricted dimension.")),
+                text::error(prefix, &i18n::get("teleport.back.restricted_dimension")),
             );
             return;
         }
@@ -131,7 +131,7 @@ impl TeleportModule {
             cfg.teleport_common.back_cooldown_seconds,
             &BYPASS_CD_ALL,
             true,
-            tr("已返回至上一个位置。", "Returned to your previous location.").to_string(),
+            i18n::get("teleport.back.returned"),
         );
     }
 
@@ -151,7 +151,7 @@ impl TeleportModule {
                     self.tpa
                         .cmd_tpa(host, db, cfg, caller, target, TpaDirection::ToTarget);
                 } else {
-                    let _ = caller.tell(host, text::warn(&cfg.general.message_prefix, tr("用法：/tpa <玩家名>", "Usage: /tpa <player>")));
+                    let _ = caller.tell(host, text::warn(&cfg.general.message_prefix, &i18n::get("teleport.usage.tpa")));
                 }
                 true
             }
@@ -160,7 +160,7 @@ impl TeleportModule {
                     self.tpa
                         .cmd_tpa(host, db, cfg, caller, target, TpaDirection::SummonHere);
                 } else {
-                    let _ = caller.tell(host, text::warn(&cfg.general.message_prefix, tr("用法：/tpahere <玩家名>", "Usage: /tpahere <player>")));
+                    let _ = caller.tell(host, text::warn(&cfg.general.message_prefix, &i18n::get("teleport.usage.tpahere")));
                 }
                 true
             }
@@ -192,7 +192,7 @@ impl TeleportModule {
                 if let Some(&name) = args.first() {
                     homes::handle_delhome(host, db, cache, cfg, caller, name);
                 } else {
-                    let _ = caller.tell(host, text::warn(&cfg.general.message_prefix, tr("用法：/delhome <家名称>", "Usage: /delhome <name>")));
+                    let _ = caller.tell(host, text::warn(&cfg.general.message_prefix, &i18n::get("teleport.usage.delhome")));
                 }
                 true
             }
@@ -211,7 +211,7 @@ impl TeleportModule {
                 } else {
                     let _ = caller.tell(
                         host,
-                        text::warn(&cfg.general.message_prefix, tr("用法：/setwarp <地标名> [描述]", "Usage: /setwarp <name> [description]")),
+                        text::warn(&cfg.general.message_prefix, &i18n::get("teleport.usage.setwarp")),
                     );
                 }
                 true
@@ -220,7 +220,7 @@ impl TeleportModule {
                 if let Some(&name) = args.first() {
                     warps::handle_delwarp(host, db, cache, cfg, caller, name);
                 } else {
-                    let _ = caller.tell(host, text::warn(&cfg.general.message_prefix, tr("用法：/delwarp <地标名>", "Usage: /delwarp <name>")));
+                    let _ = caller.tell(host, text::warn(&cfg.general.message_prefix, &i18n::get("teleport.usage.delwarp")));
                 }
                 true
             }

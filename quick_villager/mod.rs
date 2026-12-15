@@ -1,4 +1,4 @@
-use crate::util::i18n::{is_zh, tr};
+use crate::util::i18n;
 pub mod nbt_codec;
 pub mod textures;
 pub mod trade_lore;
@@ -61,7 +61,7 @@ impl QuickVillagerModule {
             if !permissions::has_perm(host, player, &QUICKVILLAGER_PLACE) {
                 let _ = player.tell(
                     host,
-                    text::error(&general.message_prefix, tr("你没有权限放置已收起的村民。", "No permission to place captured villagers.")),
+                    text::error(&general.message_prefix, &i18n::get("quick_villager.no_place_permission")),
                 );
                 return Some(InteractionResult::Fail);
             }
@@ -135,7 +135,7 @@ impl QuickVillagerModule {
         {
             let _ = player.tell(
                 host,
-                text::warn(&general.message_prefix, tr("无法收起正在交易中的村民。", "Cannot pick up a villager that is currently trading.")),
+                text::warn(&general.message_prefix, &i18n::get("quick_villager.trading_locked")),
             );
             return Some(InteractionResult::Fail);
         }
@@ -153,7 +153,7 @@ impl QuickVillagerModule {
                     host,
                     text::warn(
                         &general.message_prefix,
-                        if is_zh() { format!("快捷村民收起冷却中，剩余 {secs} 秒。") } else { format!("QuickVillager pickup cooldown: {secs}s left.") },
+                        i18n::fmt("quick_villager.cooldown", &[("secs", &secs.to_string())]),
                     ),
                 );
                 return Some(InteractionResult::Fail);
@@ -181,7 +181,7 @@ impl QuickVillagerModule {
         if !has_free_slot && cfg.inventory_full_action.eq_ignore_ascii_case("deny") {
             let _ = player.tell(
                 host,
-                text::warn(&general.message_prefix, tr("你的背包已满，无法收起村民。", "Your inventory is full.")),
+                text::warn(&general.message_prefix, &i18n::get("quick_villager.inventory_full")),
             );
             return Some(InteractionResult::Fail);
         }
@@ -256,7 +256,7 @@ impl QuickVillagerModule {
         if !permissions::has_perm(host, player, &QUICKVILLAGER_PLACE) {
             let _ = player.tell(
                 host,
-                text::error(&general.message_prefix, tr("你没有权限放置已收起的村民。", "No permission to place captured villagers.")),
+                text::error(&general.message_prefix, &i18n::get("quick_villager.no_place_permission")),
             );
             event.cancelled = true;
             *event.cancellation_result = InteractionResult::Fail;
@@ -342,7 +342,7 @@ impl QuickVillagerModule {
                         host,
                         text::error(
                             &general.message_prefix,
-                            if is_zh() { format!("村民物品数据已损坏（{err:?}）。") } else { format!("Corrupt villager item data ({err:?}).") },
+                            i18n::fmt("quick_villager.corrupt_item", &[("err", &format!("{err:?}"))]),
                         ),
                     );
                     return None;
@@ -387,7 +387,7 @@ impl QuickVillagerModule {
                 }
                 let _ = player.tell(
                     host,
-                    text::error(&general.message_prefix, tr("无法在此位置放出村民。", "Failed to summon captured villager.")),
+                    text::error(&general.message_prefix, &i18n::get("quick_villager.summon_failed")),
                 );
                 None
             }

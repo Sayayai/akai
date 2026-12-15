@@ -1,5 +1,10 @@
+#[path = "../../quick_shulker/mod.rs"]
 pub mod quick_shulker;
+#[path = "../../quick_villager/mod.rs"]
 pub mod quick_villager;
+#[path = "../../servux/mod.rs"]
 pub mod servux;
+#[path = "../../syncmatica/mod.rs"]
 pub mod syncmatica;
+#[path = "../../teleport/mod.rs"]
 pub mod teleport;

@@ -1,4 +1,4 @@
-use crate::util::i18n::{is_zh, tr};
+use crate::util::i18n::{self, is_zh};
 use mod_api::{Compound, Tag, Text};
 
 use crate::config::QuickVillagerConfig;
@@ -15,25 +15,25 @@ pub fn build_display_name(entity_type: &str, entity_nbt: &Compound) -> Text {
     let label = match entity_type {
         "minecraft:zombie_villager" => {
             if is_baby(entity_nbt) {
-                tr("幼年僵尸村民", "Baby Zombie Villager")
+                i18n::get("quick_villager.lore.baby_zombie_villager")
             } else {
-                tr("僵尸村民", "Zombie Villager")
+                i18n::get("quick_villager.lore.zombie_villager")
             }
         }
-        "minecraft:wandering_trader" => tr("流浪商人", "Wandering Trader"),
+        "minecraft:wandering_trader" => i18n::get("quick_villager.lore.wandering_trader"),
         _ => {
             if is_baby(entity_nbt) {
-                tr("幼年村民", "Baby Villager")
+                i18n::get("quick_villager.lore.baby_villager")
             } else {
                 let prof = villager_profession_owned(entity_nbt)
                     .filter(|p| !p.ends_with(":none") && p != "none")
                     .map(|p| format_profession_name(&p));
                 return match prof {
                     Some(p) => non_italic(
-                        if is_zh() { format!("村民（{p}）") } else { format!("Villager ({p})") },
+                        i18n::fmt("quick_villager.lore.villager_with_prof", &[("prof", &p)]),
                         "yellow",
                     ),
-                    None => non_italic(tr("村民", "Villager"), "yellow"),
+                    None => non_italic(i18n::get("quick_villager.lore.villager"), "yellow"),
                 };
             }
         }
@@ -49,33 +49,31 @@ pub fn build_lore(
     let mut lines = Vec::new();
     let profession = villager_profession_owned(entity_nbt);
     if let Some(ref prof) = profession {
+        let prof_name = if is_zh() {
+            format_profession_name(prof)
+        } else {
+            format_id_title(prof)
+        };
         lines.push(non_italic(
-            if is_zh() {
-                format!("职业：{}", format_profession_name(prof))
-            } else {
-                format!("Profession: {}", format_id_title(prof))
-            },
+            i18n::fmt("quick_villager.lore.profession_line", &[("prof", &prof_name)]),
             "gray",
         ));
     }
     if let Some(vdata) = get_compound(entity_nbt, "VillagerData") {
         if let Some(level) = get_i32(vdata, "level") {
             lines.push(non_italic(
-                if is_zh() {
-                    format!("等级：{}", level_title(level))
-                } else {
-                    format!("Level: {}", level_title(level))
-                },
+                i18n::fmt("quick_villager.lore.level_line", &[("level", level_title(level))]),
                 "gray",
             ));
         }
         if let Some(biome) = get_str(vdata, "type") {
+            let biome_name = if is_zh() {
+                format_biome_name(&biome)
+            } else {
+                format_id_title(&biome)
+            };
             lines.push(non_italic(
-                if is_zh() {
-                    format!("群系：{}", format_biome_name(&biome))
-                } else {
-                    format!("Biome: {}", format_id_title(&biome))
-                },
+                i18n::fmt("quick_villager.lore.biome_line", &[("biome", &biome_name)]),
                 "dark_gray",
             ));
         }
@@ -84,13 +82,9 @@ pub fn build_lore(
     if let Some(conv) = get_i32(entity_nbt, "ConversionTime")
         && conv > 0
     {
-        let secs = conv / 20;
+        let secs = (conv / 20).to_string();
         lines.push(non_italic(
-            if is_zh() {
-                format!("治愈倒计时：剩余 {secs} 秒")
-            } else {
-                format!("Curing: {secs}s remaining")
-            },
+            i18n::fmt("quick_villager.lore.curing_line", &[("secs", &secs)]),
             "green",
         ));
     }
@@ -104,7 +98,7 @@ pub fn build_lore(
             cfg.max_trade_lore_lines,
         );
         if !trades.is_empty() {
-            lines.push(non_italic(tr("交易预览：", "Trades:"), "gold"));
+            lines.push(non_italic(i18n::get("quick_villager.lore.trades_header"), "gold"));
             for trade in trades {
                 lines.push(non_italic(format!("  {trade}"), "aqua"));
             }

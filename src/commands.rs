@@ -1,4 +1,4 @@
-use crate::util::i18n::{is_zh, tr};
+use crate::util::i18n;
 use mod_api::{
     Command, CommandArgumentValue, CommandInvocation, CommandSource, Flow, PermissionLevel,
     PlayerRef, RegisterNodeCommandsEvent, RunModCommandEvent, ServerHost, Suggestion,
@@ -173,16 +173,16 @@ pub fn run_mod_command(
             if let Some(full_id) = matched {
                 let deleted = syncmatica.delete_placement(fb.0, &full_id);
                 let msg = if deleted {
-                    text::success(prefix, if is_zh() { format!("已删除共享投影 {full_id}。") } else { format!("Deleted shared placement {full_id}.") })
+                    text::success(prefix, i18n::fmt("commands.syncmatica_deleted", &[("id", &full_id)]))
                 } else {
-                    text::error(prefix, if is_zh() { format!("删除投影 {full_id} 失败。") } else { format!("Failed deleting placement {full_id}.") })
+                    text::error(prefix, i18n::fmt("commands.syncmatica_delete_failed", &[("id", &full_id)]))
                 };
                 send_source_feedback(&mut fb, event.source, msg);
             } else {
                 send_source_feedback(
                     &mut fb,
                     event.source,
-                    text::error(prefix, if is_zh() { format!("未找到匹配 '{target}' 的共享投影。") } else { format!("No placement matching '{target}'.") }),
+                    text::error(prefix, i18n::fmt("commands.syncmatica_not_found", &[("target", target)])),
                 );
             }
             event.cancelled = true;
@@ -219,7 +219,7 @@ pub fn run_mod_command(
     let Some(caller) = caller else {
         let _ = host
             .commands()
-            .feedback(text::error(prefix, tr("该指令只能由玩家执行。", "This command can only be executed by a player.")));
+            .feedback(text::error(prefix, &i18n::get("common.player_only")));
         event.cancelled = true;
         return Flow::Cancel;
     };
@@ -227,7 +227,7 @@ pub fn run_mod_command(
     let Some(db) = db else {
         let _ = caller.tell(
             host,
-            text::error(prefix, tr("Akai 数据库尚未初始化。", "Akai database is not initialized yet.")),
+            text::error(prefix, &i18n::get("common.db_uninitialized")),
         );
         event.cancelled = true;
         return Flow::Cancel;
@@ -259,7 +259,7 @@ pub fn execute_akai_subcommand(
         send_source_feedback(
             feedback,
             source,
-            text::error(prefix, tr("你没有权限执行此指令。", "You do not have permission to run this command.")),
+            text::error(prefix, &i18n::get("commands.no_permission")),
         );
         return;
     }
@@ -275,40 +275,25 @@ pub fn execute_akai_subcommand(
         "status" => {
             let schema = db
                 .and_then(|d| d.schema_version().ok())
-                .map_or_else(|| tr("未初始化", "uninitialized").to_string(), |v| format!("v{v}"));
-            let warp_count = cache.all_warp_names().len();
-            let sync_count = syncmatica.placement_count();
-            let summary = if is_zh() {
-                format!(
-                    "Akai 状态 | 快捷盒子={} 快捷村民={} TPA={} 家={} 地标={} RTP={} Servux={} 共享投影={} | 数据库={} 地标数={} 投影数={}",
-                    on_off(cfg.quick_shulker.enabled),
-                    on_off(cfg.quick_villager.enabled),
-                    on_off(cfg.tpa.enabled),
-                    on_off(cfg.home.enabled),
-                    on_off(cfg.warp.enabled),
-                    on_off(cfg.rtp.enabled),
-                    on_off(cfg.servux.enabled),
-                    on_off(cfg.syncmatica.enabled),
-                    schema,
-                    warp_count,
-                    sync_count,
-                )
-            } else {
-                format!(
-                    "Akai status | QS={} QV={} TPA={} Home={} Warp={} RTP={} Servux={} Syncmatica={} | DB={} Warps={} Placements={}",
-                    on_off(cfg.quick_shulker.enabled),
-                    on_off(cfg.quick_villager.enabled),
-                    on_off(cfg.tpa.enabled),
-                    on_off(cfg.home.enabled),
-                    on_off(cfg.warp.enabled),
-                    on_off(cfg.rtp.enabled),
-                    on_off(cfg.servux.enabled),
-                    on_off(cfg.syncmatica.enabled),
-                    schema,
-                    warp_count,
-                    sync_count,
-                )
-            };
+                .map_or_else(|| i18n::get("common.uninitialized"), |v| format!("v{v}"));
+            let warp_count = cache.all_warp_names().len().to_string();
+            let sync_count = syncmatica.placement_count().to_string();
+            let summary = i18n::fmt(
+                "commands.status_summary",
+                &[
+                    ("qs", on_off(cfg.quick_shulker.enabled)),
+                    ("qv", on_off(cfg.quick_villager.enabled)),
+                    ("tpa", on_off(cfg.tpa.enabled)),
+                    ("home", on_off(cfg.home.enabled)),
+                    ("warp", on_off(cfg.warp.enabled)),
+                    ("rtp", on_off(cfg.rtp.enabled)),
+                    ("servux", on_off(cfg.servux.enabled)),
+                    ("syncmatica", on_off(cfg.syncmatica.enabled)),
+                    ("schema", &schema),
+                    ("warps", &warp_count),
+                    ("placements", &sync_count),
+                ],
+            );
             send_source_feedback(feedback, source, text::info(prefix, summary));
         }
         "reload" => {
@@ -316,7 +301,7 @@ pub fn execute_akai_subcommand(
                 send_source_feedback(
                     feedback,
                     source,
-                    text::error(prefix, tr("配置管理器尚未初始化。", "Config manager is not initialized yet.")),
+                    text::error(prefix, &i18n::get("commands.config_uninitialized")),
                 );
                 return;
             };
@@ -328,14 +313,14 @@ pub fn execute_akai_subcommand(
                     send_source_feedback(
                         feedback,
                         source,
-                        text::success(prefix, tr("已重新加载 akai.toml 配置文件。", "Reloaded akai.toml configuration.")),
+                        text::success(prefix, &i18n::get("commands.reload_success")),
                     );
                 }
                 Err(err) => {
                     send_source_feedback(
                         feedback,
                         source,
-                        text::error(prefix, if is_zh() { format!("重载失败（已保留原配置）：{err}") } else { format!("Reload failed (previous config kept): {err}") }),
+                        text::error(prefix, i18n::fmt("commands.reload_failed", &[("err", &err)])),
                     );
                 }
             }
@@ -343,13 +328,14 @@ pub fn execute_akai_subcommand(
         "syncmatica" if sub2.as_deref() == Some("list") => {
             let list = syncmatica.list_placements();
             if list.is_empty() {
-                send_source_feedback(feedback, source, text::info(prefix, tr("当前没有共享投影。", "No shared placements.")));
+                send_source_feedback(feedback, source, text::info(prefix, &i18n::get("commands.syncmatica_empty")));
                 return;
             }
+            let count_str = list.len().to_string();
             send_source_feedback(
                 feedback,
                 source,
-                text::info(prefix, if is_zh() { format!("Syncmatica 共享投影列表（共 {} 个）：", list.len()) } else { format!("Shared Syncmatica placements ({}):", list.len()) }),
+                text::info(prefix, i18n::fmt("commands.syncmatica_list_header", &[("count", &count_str)])),
             );
             for p in list.iter().take(25) {
                 let short_id: String = p.id.chars().take(8).collect();
@@ -372,7 +358,7 @@ pub fn execute_akai_subcommand(
                 source,
                 text::warn(
                     prefix,
-                    tr("用法：/akai <status|reload|syncmatica list|syncmatica delete <id>>", "Usage: /akai <status|reload|syncmatica list|syncmatica delete <id>>"),
+                    &i18n::get("commands.usage"),
                 ),
             );
         }

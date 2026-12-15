@@ -1,7 +1,7 @@
 use mod_api::{Host, ItemStack};
 
 use crate::config::QuickShulkerConfig;
-use crate::util::i18n::tr;
+use crate::util::i18n;
 
 pub const ALL_SHULKER_BOX_IDS: &[&str] = &[
     "minecraft:shulker_box",
@@ -92,13 +92,13 @@ pub fn classify_item_id(
             return None;
         }
         return Some(QuickTarget::ShulkerBox {
-            title: tr("潜影盒", "Shulker Box").to_string(),
+            title: i18n::get("quick_shulker.title.shulker_box"),
         });
     }
 
     match item_id {
         "minecraft:ender_chest" if cfg.ender_chest => Some(QuickTarget::EnderChest {
-            title: tr("末影箱", "Ender Chest"),
+            title: Box::leak(i18n::get("quick_shulker.title.ender_chest").into_boxed_str()),
         }),
         "minecraft:crafting_table" if cfg.crafting_table => Some(QuickTarget::Station {
             menu_id: "minecraft:crafting",

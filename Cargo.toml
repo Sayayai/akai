@@ -11,6 +11,10 @@ name = "akai"
 path = "src/lib.rs"
 crate-type = ["rlib"]
 
+[[test]]
+name = "integration_e2e"
+path = "scripts/tests/integration_e2e.rs"
+
 [dependencies]
 horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
 rusqlite = { version = "0.32", features = ["bundled"] }

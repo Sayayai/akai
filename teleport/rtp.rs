@@ -1,4 +1,4 @@
-use crate::util::i18n::{is_zh, tr};
+use crate::util::i18n;
 use std::collections::HashMap;
 use std::f64::consts::TAU;
 use std::sync::{Mutex, OnceLock};
@@ -94,18 +94,18 @@ impl RtpManager {
     ) {
         let prefix = &cfg.general.message_prefix;
         if !cfg.rtp.enabled {
-            let _ = caller.tell(host, text::error(prefix, tr("随机传送（RTP）功能已禁用。", "RTP is currently disabled.")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.rtp.disabled")));
             return;
         }
         if !permissions::has_perm(host, caller, &RTP_USE) {
-            let _ = caller.tell(host, text::error(prefix, tr("你没有权限执行此操作。", "No permission.")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get("common.no_permission")));
             return;
         }
 
         let target = match target_player_arg {
             Some(tp) if tp.uuid() != caller.uuid() => {
                 if !permissions::has_perm(host, caller, &RTP_OTHER) {
-                    let _ = caller.tell(host, text::error(prefix, tr("你没有权限为其他玩家执行随机传送。", "No permission to RTP other players.")));
+                    let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.rtp.no_others_permission")));
                     return;
                 }
                 tp
@@ -114,7 +114,7 @@ impl RtpManager {
         };
 
         let Some(current_dim) = target.dimension(host).map(|d| d.to_string()) else {
-            let _ = caller.tell(host, text::error(prefix, tr("无法获取当前维度信息。", "Dimension unavailable.")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get("common.dimension_unavailable")));
             return;
         };
 
@@ -123,7 +123,7 @@ impl RtpManager {
                 if !permissions::has_perm(host, caller, &RTP_WORLD_OTHER) {
                     let _ = caller.tell(
                         host,
-                        text::error(prefix, tr("你没有权限跨维度随机传送。", "No permission to RTP into another dimension.")),
+                        text::error(prefix, &i18n::get("teleport.rtp.no_cross_dim_permission")),
                     );
                     return;
                 }
@@ -142,7 +142,7 @@ impl RtpManager {
         {
             let _ = caller.tell(
                 host,
-                text::error(prefix, if is_zh() { format!("维度 '{target_world}' 不允许随机传送。") } else { format!("RTP is not allowed in '{target_world}'.") }),
+                text::error(prefix, i18n::fmt("teleport.rtp.world_not_allowed", &[("world", &target_world)])),
             );
             return;
         }
@@ -154,7 +154,7 @@ impl RtpManager {
                 let secs = (ms + 999) / 1000;
                 let _ = caller.tell(
                     host,
-                    text::warn(prefix, if is_zh() { format!("随机传送冷却中，剩余 {secs} 秒。") } else { format!("RTP cooldown active: {secs}s remaining.") }),
+                    text::warn(prefix, i18n::fmt("teleport.rtp.cooldown", &[("secs", &secs.to_string())])),
                 );
                 return;
             }
@@ -163,13 +163,13 @@ impl RtpManager {
         let Some(level) = find_level_by_id(host, &target_world) else {
             let _ = caller.tell(
                 host,
-                text::error(prefix, if is_zh() { format!("维度 '{target_world}' 尚未加载。") } else { format!("Dimension '{target_world}' is not loaded.") }),
+                text::error(prefix, i18n::fmt("teleport.rtp.world_not_loaded", &[("world", &target_world)])),
             );
             return;
         };
 
         let Some(&controller) = self.controller.get() else {
-            let _ = caller.tell(host, text::error(prefix, tr("RTP 区块加载控制器尚未注册。", "RTP chunk ticket controller not registered.")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.rtp.controller_unregistered")));
             return;
         };
 
@@ -209,7 +209,7 @@ impl RtpManager {
             .unwrap_or_else(|e| e.into_inner())
             .insert(target.uuid(), job);
 
-        let _ = caller.tell(host, text::info(prefix, tr("正在寻找安全的随机落点，请稍候…", "Searching for a safe random location...")));
+        let _ = caller.tell(host, text::info(prefix, &i18n::get("teleport.rtp.searching")));
     }
 
     pub fn tick_end(
@@ -272,11 +272,15 @@ impl RtpManager {
                     let _ = ticket.release(host);
 
                     if let Some(pos) = found {
-                        let msg = if is_zh() {
-                            format!("已随机传送至 {}（{:.0}, {:.0}, {:.0}）。", pos.world, pos.x, pos.y, pos.z)
-                        } else {
-                            format!("Randomly teleported to ({:.0}, {:.0}, {:.0}) in {}.", pos.x, pos.y, pos.z, pos.world)
-                        };
+                        let msg = i18n::fmt(
+                            "teleport.rtp.teleported",
+                            &[
+                                ("world", &pos.world),
+                                ("x", &format!("{:.0}", pos.x)),
+                                ("y", &format!("{:.0}", pos.y)),
+                                ("z", &format!("{:.0}", pos.z)),
+                            ],
+                        );
                         engine.request_teleport(
                             host,
                             db,
@@ -327,11 +331,10 @@ impl RtpManager {
                 host,
                 text::warn(
                     &cfg.general.message_prefix,
-                    if is_zh() {
-                        format!("尝试 {} 次后仍未找到安全的随机落点，请稍后再试。", job.candidates.len())
-                    } else {
-                        format!("Could not find a safe RTP location after {} attempts.", job.candidates.len())
-                    },
+                    i18n::fmt(
+                        "teleport.rtp.failed",
+                        &[("attempts", &job.candidates.len().to_string())],
+                    ),
                 ),
             );
         }

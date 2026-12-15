@@ -1,4 +1,4 @@
-use crate::util::i18n::{is_zh, tr};
+use crate::util::i18n;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -170,7 +170,7 @@ impl TeleportEngine {
         let prefix = &cfg.general.message_prefix;
         let uuid = player.uuid();
         let Some(current_pos) = capture_player_position(host, player) else {
-            let _ = player.tell(host, text::error(prefix, tr("无法获取你的当前位置。", "Your position is unavailable.")));
+            let _ = player.tell(host, text::error(prefix, &i18n::get("teleport.engine.position_unavailable")));
             return;
         };
 
@@ -187,7 +187,7 @@ impl TeleportEngine {
         {
             let _ = player.tell(
                 host,
-                text::error(prefix, tr("跨维度传送功能已禁用。", "Cross-dimension teleportation is disabled.")),
+                text::error(prefix, &i18n::get("teleport.engine.cross_dimension_disabled")),
             );
             return;
         }
@@ -200,7 +200,7 @@ impl TeleportEngine {
                         host,
                         text::warn(
                             prefix,
-                            if is_zh() { format!("{cooldown_action} 冷却中，剩余 {secs} 秒。") } else { format!("Cooldown active for {cooldown_action}: {secs}s remaining.") },
+                            i18n::fmt("teleport.engine.cooldown", &[("action", cooldown_action), ("secs", &secs.to_string())]),
                         ),
                     );
                     return;
@@ -254,7 +254,7 @@ impl TeleportEngine {
             host,
             text::info(
                 prefix,
-                if is_zh() { format!("将在 {warmup_secs} 秒后传送，期间请勿移动或受到伤害。") } else { format!("Teleporting in {warmup_secs}s. Do not move or take damage.") },
+                i18n::fmt("teleport.engine.warmup", &[("secs", &warmup_secs.to_string())]),
             ),
         );
     }
@@ -304,7 +304,7 @@ impl TeleportEngine {
                     host,
                     text::warn(
                         &cfg.general.message_prefix,
-                        tr("你受到了伤害，传送已取消。", "Teleport cancelled because you took damage."),
+                        &i18n::get("teleport.engine.cancelled_damage"),
                     ),
                 );
                 continue;
@@ -329,7 +329,7 @@ impl TeleportEngine {
                         host,
                         text::warn(
                             &cfg.general.message_prefix,
-                            tr("你移动了位置，传送已取消。", "Teleport cancelled because you moved."),
+                            &i18n::get("teleport.engine.cancelled_move"),
                         ),
                     );
                     continue;
@@ -380,11 +380,11 @@ impl TeleportEngine {
             TeleportTarget::Position(p) => p.clone(),
             TeleportTarget::Player(t_uuid) => {
                 let Some(tp) = host.player(*t_uuid) else {
-                    let _ = player.tell(host, text::error(prefix, tr("目标玩家已离线。", "Target player is no longer online.")));
+                    let _ = player.tell(host, text::error(prefix, &i18n::get("teleport.engine.target_offline")));
                     return false;
                 };
                 let Some(pos) = capture_player_position(host, tp) else {
-                    let _ = player.tell(host, text::error(prefix, tr("无法获取目标位置。", "Target position unavailable.")));
+                    let _ = player.tell(host, text::error(prefix, &i18n::get("teleport.engine.target_position_unavailable")));
                     return false;
                 };
                 pos
@@ -398,7 +398,7 @@ impl TeleportEngine {
         {
             let _ = player.tell(
                 host,
-                text::error(prefix, tr("跨维度传送功能已禁用。", "Cross-dimension teleportation is disabled.")),
+                text::error(prefix, &i18n::get("teleport.engine.cross_dimension_disabled")),
             );
             return false;
         }
@@ -417,7 +417,7 @@ impl TeleportEngine {
         };
 
         if !ok {
-            let _ = player.tell(host, text::error(prefix, tr("传送失败（目标维度可能无效）。", "Teleport failed (target world invalid?).")));
+            let _ = player.tell(host, text::error(prefix, &i18n::get("teleport.engine.teleport_failed")));
             return false;
         }
 
