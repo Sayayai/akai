@@ -1,6 +1,8 @@
+use std::sync::Mutex;
+
 use mod_api::{
-    ContainerClickEvent, Flow, HostTransaction, ItemPlace, ItemResource, ItemStack, PlayerRef,
-    ServerHost, SoundSource,
+    ContainerClickEvent, Flow, HostTransaction, ItemPlace, ItemResource, ItemStack,
+    MenuSlotBacking, PlayerRef, ServerHost, SoundSource,
 };
 
 use crate::config::QuickShulkerConfig;
@@ -11,7 +13,64 @@ use super::menu_engine::{
     MenuManager, SourcePlace, effective_max_stack, read_source_stack,
     resolve_player_inv_slot_in_container, stacks_mergeable, write_source_stack,
 };
-use super::registry::is_shulker_box_id;
+use super::registry::{classify_item, is_shulker_box_id};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PendingContainerActionKind {
+    Open,
+    Bundle,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingContainerAction {
+    pub player: u128,
+    pub window: i32,
+    pub slot: i32,
+    pub kind: PendingContainerActionKind,
+}
+
+/// Queue of container-click QuickShulker actions deferred until `ServerTickEnd`.
+///
+/// Horizon invokes `Hooks::container_click` while the clicking player is swapped in (`as_guest`),
+/// during which `player.container_menu(host)` returns `None` (preventing block/ender container
+/// slot resolution) and cancelling the click immediately resends the old window right after the
+/// hook returns. Deferring execution to `ServerTickEnd` runs outside `as_guest` on the very same
+/// server tick (<1 ms later), where `player.container_menu(host)`, `menu.slot_backing`,
+/// `host.open_menu`, and `player.open_station` all operate cleanly on both player inventories
+/// (`window == 0`) and open containers (`window != 0`, e.g., chests, barrels, ender chests).
+#[derive(Default)]
+pub struct PendingContainerQueue {
+    actions: Mutex<Vec<PendingContainerAction>>,
+}
+
+impl PendingContainerQueue {
+    pub fn push(&self, action: PendingContainerAction) {
+        let mut guard = self.actions.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|existing| existing.player != action.player);
+        guard.push(action);
+    }
+
+    pub fn drain(&self) -> Vec<PendingContainerAction> {
+        let mut guard = self.actions.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *guard)
+    }
+
+    pub fn clear_player(&self, uuid: u128) {
+        let mut guard = self.actions.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|a| a.player != uuid);
+    }
+
+    pub fn len(&self) -> usize {
+        self.actions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
 
 /// Handles right-clicks inside player inventory or containers (quick open or bundle insertion).
 pub fn handle_container_click(
@@ -19,6 +78,22 @@ pub fn handle_container_click(
     event: &mut ContainerClickEvent<'_>,
     cfg: &QuickShulkerConfig,
     menus: &MenuManager,
+    pending: &PendingContainerQueue,
+) -> Flow {
+    let Some(player) = host.player(event.player) else {
+        return Flow::Continue;
+    };
+    let has_use_perm = permissions::has_perm(host, player, &QUICKSHULKER_USE);
+    handle_container_click_with_perm(host, event, cfg, menus, pending, has_use_perm)
+}
+
+pub fn handle_container_click_with_perm(
+    host: &mut dyn ServerHost,
+    event: &mut ContainerClickEvent<'_>,
+    cfg: &QuickShulkerConfig,
+    menus: &MenuManager,
+    pending: &PendingContainerQueue,
+    has_use_perm: bool,
 ) -> Flow {
     if !cfg.enabled || event.slot < 0 {
         return Flow::Continue;
@@ -42,35 +117,57 @@ pub fn handle_container_click(
         return Flow::Continue;
     }
 
+    if !has_use_perm {
+        return Flow::Continue;
+    }
     let Some(player) = host.player(event.player) else {
         return Flow::Continue;
     };
-    if !permissions::has_perm(host, player, &QUICKSHULKER_USE) {
-        return Flow::Continue;
-    }
 
-    let Some((source, clicked_stack)) =
-        resolve_click_source(host, player, event.window, event.slot, cfg)
-    else {
-        return Flow::Continue;
+    // Prefer the authoritative `event.clicked` stack passed by Horizon (available for both window 0
+    // and open block/ender containers even while `as_guest` is active), falling back to player
+    // inventory slot lookup for window 0.
+    let clicked_stack = match event.clicked {
+        Some(stack) => stack.clone(),
+        None if event.window == 0 => {
+            let Some(inv_slot) =
+                resolve_player_inv_slot_in_container(host, player, event.window, event.slot)
+            else {
+                return Flow::Continue;
+            };
+            let src = SourcePlace::PlayerInv {
+                player: event.player,
+                slot: inv_slot,
+            };
+            let Some(stack) = read_source_stack(&src, host) else {
+                return Flow::Continue;
+            };
+            stack
+        }
+        None => return Flow::Continue,
     };
 
     // Case A: Cursor is empty -> open clicked shulker/station/ender chest if enabled.
     if event.carried.is_none() {
-        if !cfg.right_click_in_inventory {
+        let allowed_in_window = if event.window == 0 {
+            cfg.right_click_in_inventory
+        } else {
+            cfg.right_click_in_inventory || cfg.right_click_container_shulker
+        };
+        if !allowed_in_window {
             return Flow::Continue;
         }
-        if menus.open_target(
-            host,
-            player,
-            source,
-            clicked_stack,
-            cfg,
-        ) {
-            event.cancelled = true;
-            return Flow::Cancel;
+        if classify_item(host, &clicked_stack, cfg).is_none() {
+            return Flow::Continue;
         }
-        return Flow::Continue;
+        pending.push(PendingContainerAction {
+            player: event.player,
+            window: event.window,
+            slot: event.slot,
+            kind: PendingContainerActionKind::Open,
+        });
+        event.cancelled = true;
+        return Flow::Cancel;
     }
 
     // Case B: Cursor has items -> try bundling into clicked shulker box.
@@ -88,49 +185,119 @@ pub fn handle_container_click(
         return Flow::Continue;
     }
 
-    let mut shulker = clicked_stack.clone();
-    let (changed, remainder) = bundle_into_shulker(&mut shulker, cursor_stack, host);
-    if !changed {
-        return Flow::Continue;
-    }
-
-    if !write_source_stack(&source, host, Some(shulker)) {
-        return Flow::Continue;
-    }
-
-    if let Some(menu) = player.container_menu(host) {
-        let cursor_place = ItemPlace::PlayerCursor { menu };
-        let _ = host.transaction(|host, tx| {
-            if let Some(old_res) = cursor_place.resource(host) {
-                let old_amt = cursor_place.amount(host);
-                if old_amt > 0 {
-                    cursor_place.extract(host, tx, &old_res, old_amt);
-                }
-            }
-            if let Some(ref rem) = remainder {
-                let res = ItemResource::of(rem);
-                let inserted = ItemPlace::Strict(Box::new(ItemPlace::PlayerCursor { menu }))
-                    .insert(host, tx, &res, rem.count());
-                if inserted != rem.count() {
-                    return Err(());
-                }
-            }
-            Ok(())
-        });
-    }
-
-    if cfg.play_sounds {
-        let _ = player.play_sound(
-            host,
-            "minecraft:item.bundle.insert",
-            SoundSource::Players,
-            0.8,
-            1.0,
-        );
-    }
-
+    pending.push(PendingContainerAction {
+        player: event.player,
+        window: event.window,
+        slot: event.slot,
+        kind: PendingContainerActionKind::Bundle,
+    });
     event.cancelled = true;
     Flow::Cancel
+}
+
+/// Flushes deferred QuickShulker inventory/container actions at `ServerTickEnd` (outside `as_guest`).
+pub fn flush_pending_actions(
+    host: &mut dyn ServerHost,
+    cfg: &QuickShulkerConfig,
+    menus: &MenuManager,
+    pending: &PendingContainerQueue,
+) {
+    if !cfg.enabled || pending.is_empty() {
+        let _ = pending.drain();
+        return;
+    }
+
+    for action in pending.drain() {
+        if menus.has_open_session(action.player) {
+            continue;
+        }
+        let Some(player) = host.player(action.player) else {
+            continue;
+        };
+        if !permissions::has_perm(host, player, &QUICKSHULKER_USE) {
+            continue;
+        }
+
+        let Some((source, clicked_stack, is_player_slot)) =
+            resolve_click_source(host, player, action.window, action.slot, cfg)
+        else {
+            continue;
+        };
+
+        match action.kind {
+            PendingContainerActionKind::Open => {
+                let allowed = if is_player_slot {
+                    cfg.right_click_in_inventory
+                } else {
+                    cfg.right_click_container_shulker
+                };
+                if !allowed {
+                    continue;
+                }
+                let _ = menus.open_target(host, player, source, clicked_stack, cfg);
+            }
+            PendingContainerActionKind::Bundle => {
+                if !cfg.enable_bundling || !cfg.shulker_box {
+                    continue;
+                }
+                let Some(menu) = player.container_menu(host) else {
+                    continue;
+                };
+                if menu.container_id(host) != Some(action.window) {
+                    continue;
+                }
+                let Some(cursor_stack) = menu.carried(host).flatten() else {
+                    continue;
+                };
+                let clicked_id = clicked_stack.item().id(host);
+                if !is_shulker_box_id(&clicked_id) || clicked_stack.count() != 1 {
+                    continue;
+                }
+                if is_nested_forbidden(&cursor_stack, host, cfg.prevent_nesting) {
+                    continue;
+                }
+
+                let mut shulker = clicked_stack.clone();
+                let (changed, remainder) = bundle_into_shulker(&mut shulker, &cursor_stack, host);
+                if !changed {
+                    continue;
+                }
+                if !write_source_stack(&source, host, Some(shulker)) {
+                    continue;
+                }
+
+                let cursor_place = ItemPlace::PlayerCursor { menu };
+                let _ = host.transaction(|host, tx| {
+                    if let Some(old_res) = cursor_place.resource(host) {
+                        let old_amt = cursor_place.amount(host);
+                        if old_amt > 0 {
+                            cursor_place.extract(host, tx, &old_res, old_amt);
+                        }
+                    }
+                    if let Some(ref rem) = remainder {
+                        let res = ItemResource::of(rem);
+                        let inserted =
+                            ItemPlace::Strict(Box::new(ItemPlace::PlayerCursor { menu }))
+                                .insert(host, tx, &res, rem.count());
+                        if inserted != rem.count() {
+                            return Err(());
+                        }
+                    }
+                    Ok(())
+                });
+
+                if cfg.play_sounds {
+                    let _ = player.play_sound(
+                        host,
+                        "minecraft:item.bundle.insert",
+                        SoundSource::Players,
+                        0.8,
+                        1.0,
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// Inserts as much of `incoming` as fits into `shulker` (27 slots), returning `(did_insert, remainder)`.
@@ -199,45 +366,66 @@ pub fn bundle_into_shulker(
     (true, remainder)
 }
 
+/// Resolves `(SourcePlace, ItemStack, is_player_inventory_slot)` outside `as_guest`.
 fn resolve_click_source(
     host: &mut dyn ServerHost,
     player: PlayerRef,
     window: i32,
     raw_slot: i32,
     cfg: &QuickShulkerConfig,
-) -> Option<(SourcePlace, ItemStack)> {
+) -> Option<(SourcePlace, ItemStack, bool)> {
+    if raw_slot < 0 {
+        return None;
+    }
     let uuid = player.uuid();
-    if let Some(inv_slot) = resolve_player_inv_slot_in_container(host, player, window, raw_slot) {
+
+    if let Some(menu) = player.container_menu(host) {
+        if menu.container_id(host) != Some(window) {
+            return None;
+        }
+        let (src, is_player_slot) = match menu.slot_backing(host, raw_slot as usize)? {
+            MenuSlotBacking::Player(idx) => (
+                SourcePlace::PlayerInv {
+                    player: uuid,
+                    slot: idx as u32,
+                },
+                true,
+            ),
+            MenuSlotBacking::Ender(idx) if cfg.right_click_container_shulker => (
+                SourcePlace::EnderSlot {
+                    player: uuid,
+                    slot: idx as u32,
+                },
+                false,
+            ),
+            MenuSlotBacking::BlockEntity { level, pos, slot }
+                if cfg.right_click_container_shulker =>
+            {
+                (SourcePlace::BlockSlot { level, pos, slot }, false)
+            }
+            MenuSlotBacking::Entity { entity, slot } if cfg.right_click_container_shulker => (
+                SourcePlace::EntitySlot {
+                    entity: entity.id(),
+                    slot,
+                },
+                false,
+            ),
+            _ => return None,
+        };
+        let stack = read_source_stack(&src, host)?;
+        return Some((src, stack, is_player_slot));
+    }
+
+    // Fallback for window 0 in lightweight unit tests without a live container menu handle.
+    if window == 0
+        && let Some(inv_slot) = resolve_player_inv_slot_in_container(host, player, window, raw_slot)
+    {
         let src = SourcePlace::PlayerInv {
             player: uuid,
             slot: inv_slot,
         };
         let stack = read_source_stack(&src, host)?;
-        return Some((src, stack));
-    }
-
-    if window != 0
-        && cfg.right_click_container_shulker
-        && let Some(menu) = player.container_menu(host)
-    {
-        let src = match menu.slot_backing(host, raw_slot as usize)? {
-            mod_api::MenuSlotBacking::Ender(idx) => SourcePlace::EnderSlot {
-                player: uuid,
-                slot: idx as u32,
-            },
-            mod_api::MenuSlotBacking::BlockEntity { level, pos, slot } => SourcePlace::BlockSlot {
-                level,
-                pos,
-                slot,
-            },
-            mod_api::MenuSlotBacking::Entity { entity, slot } => SourcePlace::EntitySlot {
-                entity: entity.id(),
-                slot,
-            },
-            _ => return None,
-        };
-        let stack = read_source_stack(&src, host)?;
-        return Some((src, stack));
+        return Some((src, stack, true));
     }
     None
 }
@@ -276,5 +464,37 @@ mod tests {
         let updated = read_container_slots(&shulker, &host, 27);
         assert_eq!(updated[0].as_ref().map(|s| s.count()), Some(64));
         assert_eq!(updated[1].as_ref().map(|s| s.count()), Some(6));
+    }
+
+    #[test]
+    fn pending_queue_deduplicates_per_player_and_clears_on_logout() {
+        let q = PendingContainerQueue::default();
+        q.push(PendingContainerAction {
+            player: 1,
+            window: 0,
+            slot: 36,
+            kind: PendingContainerActionKind::Open,
+        });
+        q.push(PendingContainerAction {
+            player: 1,
+            window: 2,
+            slot: 5,
+            kind: PendingContainerActionKind::Open,
+        });
+        q.push(PendingContainerAction {
+            player: 2,
+            window: 3,
+            slot: 0,
+            kind: PendingContainerActionKind::Bundle,
+        });
+        assert_eq!(q.len(), 2);
+
+        q.clear_player(2);
+        let drained = q.drain();
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].player, 1);
+        assert_eq!(drained[0].window, 2);
+        assert_eq!(drained[0].slot, 5);
+        assert!(q.is_empty());
     }
 }

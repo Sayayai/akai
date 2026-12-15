@@ -12,11 +12,13 @@ use mod_api::{
 use crate::config::QuickShulkerConfig;
 use crate::permissions::{self, QUICKSHULKER_USE};
 
+use bundling::PendingContainerQueue;
 use menu_engine::{MenuManager, SourcePlace};
 
 #[derive(Default)]
 pub struct QuickShulkerModule {
     menus: MenuManager,
+    pending_clicks: PendingContainerQueue,
 }
 
 impl QuickShulkerModule {
@@ -92,7 +94,11 @@ impl QuickShulkerModule {
         event: &mut ContainerClickEvent<'_>,
         cfg: &QuickShulkerConfig,
     ) -> Flow {
-        bundling::handle_container_click(host, event, cfg, &self.menus)
+        bundling::handle_container_click(host, event, cfg, &self.menus, &self.pending_clicks)
+    }
+
+    pub fn on_tick_end(&self, host: &mut dyn ServerHost, cfg: &QuickShulkerConfig) {
+        bundling::flush_pending_actions(host, cfg, &self.menus, &self.pending_clicks);
     }
 
     pub fn on_station_closing(&self, event: &StationClosingEvent<'_>) {
@@ -127,6 +133,7 @@ impl QuickShulkerModule {
     }
 
     pub fn on_player_logged_out(&self, uuid: u128) {
+        self.pending_clicks.clear_player(uuid);
         self.menus.clear_player(uuid);
     }
 }

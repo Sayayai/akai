@@ -93,19 +93,20 @@ impl RtpManager {
         target_player_arg: Option<PlayerRef>,
     ) {
         let prefix = &cfg.general.message_prefix;
+        let caller_uuid = caller.uuid();
         if !cfg.rtp.enabled {
-            let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.rtp.disabled")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(caller_uuid, "teleport.rtp.disabled")));
             return;
         }
         if !permissions::has_perm(host, caller, &RTP_USE) {
-            let _ = caller.tell(host, text::error(prefix, &i18n::get("common.no_permission")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(caller_uuid, "common.no_permission")));
             return;
         }
 
         let target = match target_player_arg {
-            Some(tp) if tp.uuid() != caller.uuid() => {
+            Some(tp) if tp.uuid() != caller_uuid => {
                 if !permissions::has_perm(host, caller, &RTP_OTHER) {
-                    let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.rtp.no_others_permission")));
+                    let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(caller_uuid, "teleport.rtp.no_others_permission")));
                     return;
                 }
                 tp
@@ -114,7 +115,7 @@ impl RtpManager {
         };
 
         let Some(current_dim) = target.dimension(host).map(|d| d.to_string()) else {
-            let _ = caller.tell(host, text::error(prefix, &i18n::get("common.dimension_unavailable")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(caller_uuid, "common.dimension_unavailable")));
             return;
         };
 
@@ -123,7 +124,7 @@ impl RtpManager {
                 if !permissions::has_perm(host, caller, &RTP_WORLD_OTHER) {
                     let _ = caller.tell(
                         host,
-                        text::error(prefix, &i18n::get("teleport.rtp.no_cross_dim_permission")),
+                        text::error(prefix, &i18n::get_for_player(caller_uuid, "teleport.rtp.no_cross_dim_permission")),
                     );
                     return;
                 }
@@ -142,7 +143,7 @@ impl RtpManager {
         {
             let _ = caller.tell(
                 host,
-                text::error(prefix, i18n::fmt("teleport.rtp.world_not_allowed", &[("world", &target_world)])),
+                text::error(prefix, i18n::fmt_for_player(caller_uuid, "teleport.rtp.world_not_allowed", &[("world", &target_world)])),
             );
             return;
         }
@@ -154,7 +155,7 @@ impl RtpManager {
                 let secs = (ms + 999) / 1000;
                 let _ = caller.tell(
                     host,
-                    text::warn(prefix, i18n::fmt("teleport.rtp.cooldown", &[("secs", &secs.to_string())])),
+                    text::warn(prefix, i18n::fmt_for_player(caller_uuid, "teleport.rtp.cooldown", &[("secs", &secs.to_string())])),
                 );
                 return;
             }
@@ -163,13 +164,13 @@ impl RtpManager {
         let Some(level) = find_level_by_id(host, &target_world) else {
             let _ = caller.tell(
                 host,
-                text::error(prefix, i18n::fmt("teleport.rtp.world_not_loaded", &[("world", &target_world)])),
+                text::error(prefix, i18n::fmt_for_player(caller_uuid, "teleport.rtp.world_not_loaded", &[("world", &target_world)])),
             );
             return;
         };
 
         let Some(&controller) = self.controller.get() else {
-            let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.rtp.controller_unregistered")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(caller_uuid, "teleport.rtp.controller_unregistered")));
             return;
         };
 
@@ -198,7 +199,7 @@ impl RtpManager {
 
         let job = PendingRtpJob {
             target_player: target.uuid(),
-            notify_caller: caller.uuid(),
+            notify_caller: caller_uuid,
             world: target_world,
             candidates,
             next_idx: 1,
@@ -209,7 +210,7 @@ impl RtpManager {
             .unwrap_or_else(|e| e.into_inner())
             .insert(target.uuid(), job);
 
-        let _ = caller.tell(host, text::info(prefix, &i18n::get("teleport.rtp.searching")));
+        let _ = caller.tell(host, text::info(prefix, &i18n::get_for_player(caller_uuid, "teleport.rtp.searching")));
     }
 
     pub fn tick_end(
@@ -272,7 +273,8 @@ impl RtpManager {
                     let _ = ticket.release(host);
 
                     if let Some(pos) = found {
-                        let msg = i18n::fmt(
+                        let msg = i18n::fmt_for_player(
+                            target_player.uuid(),
                             "teleport.rtp.teleported",
                             &[
                                 ("world", &pos.world),
@@ -331,7 +333,8 @@ impl RtpManager {
                 host,
                 text::warn(
                     &cfg.general.message_prefix,
-                    i18n::fmt(
+                    i18n::fmt_for_player(
+                        job.notify_caller,
                         "teleport.rtp.failed",
                         &[("attempts", &job.candidates.len().to_string())],
                     ),

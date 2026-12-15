@@ -9,19 +9,20 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use mod_api::{
-    AddServerReloadListenersEvent, AnvilCraftPostEvent, AttackEntityEvent, ContainerClickEvent,
-    EntityInteractEvent, FileToIdConverter, Flow, Hooks, Host, HostSide, Identifier,
-    InstanceDirectory, InteractionResult, ItemTossEvent, LevelRandomHost, LivingDeathEvent,
-    LivingIncomingDamageEvent, MenuClickedEvent, MenuClosedEvent, PermissionGatherNodesEvent,
-    PlayerLoggedInEvent, PlayerLoggedOutEvent, PlayerSwapHandsEvent, RegisterNodeCommandsEvent,
-    Registrar, RegistrationContext, ReloadApply, ReloadResourceError, RightClickBlockEvent,
-    RightClickItemEvent, RunModCommandEvent, ServerHost, ServerReloadContext, ServerReloadListener,
-    ServerStartedEvent, ServerStoppingEvent, ServerTickEvent, ServerTickPhase, StationClosingEvent,
-    TabCompleteEvent,
+    AddServerReloadListenersEvent, AnvilCraftPostEvent, AttackEntityEvent,
+    ClientInformationUpdatedEvent, ContainerClickEvent, EntityInteractEvent, FileToIdConverter, Flow,
+    Hooks, Host, HostSide, Identifier, InstanceDirectory, InteractionResult, ItemTossEvent,
+    LevelRandomHost, LivingDeathEvent, LivingIncomingDamageEvent, MenuClickedEvent,
+    MenuClosedEvent, PermissionGatherNodesEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent,
+    PlayerSwapHandsEvent, RegisterNodeCommandsEvent, Registrar, RegistrationContext, ReloadApply,
+    ReloadResourceError, RightClickBlockEvent, RightClickItemEvent, RunModCommandEvent, ServerHost,
+    ServerReloadContext, ServerReloadListener, ServerStartedEvent, ServerStoppingEvent,
+    ServerTickEvent, ServerTickPhase, StationClosingEvent, TabCompleteEvent,
 };
 
 use config::{AkaiConfig, ConfigManager};
 use db::{Database, PositionCache};
+use modules::info::InfoModule;
 use modules::quick_shulker::QuickShulkerModule;
 use modules::quick_villager::QuickVillagerModule;
 use modules::servux::ServuxModule;
@@ -31,10 +32,11 @@ use modules::teleport::TeleportModule;
 pub struct AkaiMod {
     config: Arc<OnceLock<Arc<ConfigManager>>>,
     db: Mutex<Option<Arc<Database>>>,
-    position_cache: PositionCache,
+    position_cache: Arc<PositionCache>,
     quick_shulker: QuickShulkerModule,
     quick_villager: QuickVillagerModule,
     teleport: TeleportModule,
+    info: InfoModule,
     servux: Arc<ServuxModule>,
     syncmatica: Arc<SyncmaticaModule>,
 }
@@ -44,10 +46,11 @@ impl Default for AkaiMod {
         Self {
             config: Arc::new(OnceLock::new()),
             db: Mutex::new(None),
-            position_cache: PositionCache::new(),
+            position_cache: Arc::new(PositionCache::new()),
             quick_shulker: QuickShulkerModule::new(),
             quick_villager: QuickVillagerModule::new(),
             teleport: TeleportModule::new(),
+            info: InfoModule::new(),
             servux: Arc::new(ServuxModule::new()),
             syncmatica: Arc::new(SyncmaticaModule::new()),
         }
@@ -118,6 +121,11 @@ impl Hooks for AkaiMod {
         if let Ok(inst) = cx.instance_dir() {
             let _ = self.ensure_config(&instance_dir_to_path(inst));
         }
+        commands::register_command_arguments(
+            r,
+            Arc::clone(&self.position_cache),
+            Arc::clone(&self.syncmatica),
+        );
         self.teleport.register_tickets(r);
         self.servux.register_channels(r);
         self.syncmatica.register_channels(r);
@@ -180,6 +188,14 @@ impl Hooks for AkaiMod {
         commands::tab_complete(host, &self.position_cache, &self.syncmatica, event);
     }
 
+    fn client_information_updated(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut ClientInformationUpdatedEvent<'_>,
+    ) {
+        util::i18n::set_player_language(event.player, &event.new.language);
+    }
+
     fn server_started(&self, host: &mut dyn ServerHost, _event: &mut ServerStartedEvent) {
         let instance_dir = host.instance_dir();
         let world_dir = host.world_dir();
@@ -195,7 +211,10 @@ impl Hooks for AkaiMod {
                 log::info!("[akai] opened SQLite database at {}", db_path.display());
             }
             Err(err) => {
-                log::error!("[akai] failed to open SQLite database {}: {err}", db_path.display());
+                log::error!(
+                    "[akai] failed to open SQLite database {}: {err}",
+                    db_path.display()
+                );
             }
         }
 
@@ -216,9 +235,11 @@ impl Hooks for AkaiMod {
             return;
         }
         let cfg = self.current_config();
+        self.quick_shulker.on_tick_end(host, &cfg.quick_shulker);
         if let Some(db) = self.db_snapshot() {
             self.teleport.on_server_tick_end(host, &db, &cfg);
         }
+        self.info.on_tick_end(host, &cfg.info);
         self.servux.on_tick_end(host, &cfg);
     }
 
@@ -226,14 +247,17 @@ impl Hooks for AkaiMod {
         let Some(player) = host.player(event.player) else {
             return;
         };
+        let cfg = self.current_config();
         if let Some(db) = self.db_snapshot() {
             self.teleport
                 .on_player_logged_in(host, &db, &self.position_cache, player);
         }
+        self.info.on_player_logged_in(host, player, &cfg.info);
         self.syncmatica.on_player_logged_in(host, player);
     }
 
     fn player_logged_out(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
+        util::i18n::remove_player_language(event.player);
         self.quick_shulker.on_player_logged_out(event.player);
         self.quick_villager.on_player_logged_out(event.player);
         self.teleport
@@ -404,10 +428,10 @@ mod tests {
         let usages: Vec<&str> = cmds.iter().map(|c| c.command.usage.as_str()).collect();
         assert!(usages.contains(&"akai status"));
         assert!(usages.contains(&"akai reload"));
-        assert!(usages.contains(&"akai syncmatica delete <id:word>"));
+        assert!(usages.contains(&"akai syncmatica delete <id:akai:syncmatica_id>"));
         assert!(usages.contains(&"tpa <player:player>"));
-        assert!(usages.contains(&"home [name:word]"));
-        assert!(usages.contains(&"warp <name:word>"));
+        assert!(usages.contains(&"home [name:akai:home_name]"));
+        assert!(usages.contains(&"warp <name:akai:warp_name>"));
         assert!(usages.contains(&"rtp [world:id] [player:player]"));
         assert!(usages.contains(&"back"));
     }
@@ -432,6 +456,8 @@ mod tests {
             pitch: 0.0,
         };
         db.upsert_home(alice, "base", &sample_pos, Some(10), true, true)
+            .unwrap();
+        db.upsert_home(alice, "h", &sample_pos, Some(10), true, true)
             .unwrap();
         db.upsert_warp(
             alice,
@@ -472,6 +498,7 @@ mod tests {
             &cfg_mgr.snapshot(),
             &mut fb,
         );
+        assert!(fb.console[0].contains("Tab信息=ON"));
         assert!(fb.console[0].contains("数据库=v1"));
         assert!(fb.console[0].contains("地标数=1"));
 
@@ -498,9 +525,20 @@ mod tests {
         );
         assert!(fb.console[0].contains("重载失败"));
 
-        // tab_complete reads cached homes and warps accurately
+        // tab_complete reads cached homes and warps accurately (including `/home h`)
         let mut host = FakeHost::new();
         let mut suggestions = Vec::new();
+        let mut tc_home_h = TabCompleteEvent {
+            player: alice,
+            name: "home",
+            command: "/home h",
+            range: [6, 7],
+            suggestions: &mut suggestions,
+        };
+        Hooks::tab_complete(&akai, &mut host, &mut tc_home_h);
+        assert_eq!(suggestions, vec![Suggestion::new((6, 7), "h")]);
+
+        suggestions.clear();
         let mut tc_home = TabCompleteEvent {
             player: alice,
             name: "home",

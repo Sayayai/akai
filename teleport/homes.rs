@@ -15,21 +15,40 @@ use super::engine::{TeleportEngine, TeleportTarget, capture_player_position};
 pub const RESERVED_NAMES: &[&str] = &["set", "tp", "delete", "list", "edit", "all"];
 
 pub fn validate_point_name(name: &str, max_len: usize, restrict_names: bool) -> Result<(), String> {
+    validate_point_name_for_lang("zh_cn", name, max_len, restrict_names)
+}
+
+pub fn validate_point_name_for_player(
+    uuid: u128,
+    name: &str,
+    max_len: usize,
+    restrict_names: bool,
+) -> Result<(), String> {
+    let lang = i18n::player_language(uuid);
+    validate_point_name_for_lang(&lang, name, max_len, restrict_names)
+}
+
+pub fn validate_point_name_for_lang(
+    lang: &str,
+    name: &str,
+    max_len: usize,
+    restrict_names: bool,
+) -> Result<(), String> {
     if name.is_empty() {
-        return Err(i18n::get("teleport.home.name_empty"));
+        return Err(i18n::get_for(lang, "teleport.home.name_empty"));
     }
     if name.len() > max_len {
-        return Err(i18n::get("teleport.home.name_too_long"));
+        return Err(i18n::get_for(lang, "teleport.home.name_too_long"));
     }
     if RESERVED_NAMES.iter().any(|r| r.eq_ignore_ascii_case(name)) {
-        return Err(i18n::get("teleport.home.name_reserved"));
+        return Err(i18n::get_for(lang, "teleport.home.name_reserved"));
     }
     if restrict_names
         && !name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
     {
-        return Err(i18n::get("teleport.home.name_invalid_chars"));
+        return Err(i18n::get_for(lang, "teleport.home.name_invalid_chars"));
     }
     Ok(())
 }
@@ -43,23 +62,24 @@ pub fn handle_sethome(
     raw_name: Option<&str>,
 ) {
     let prefix = &cfg.general.message_prefix;
+    let uuid = caller.uuid();
     if !cfg.home.enabled {
-        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.home.disabled")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.home.disabled")));
         return;
     }
     if !permissions::has_perm(host, caller, &HOME_SET) {
-        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.home.no_set_permission")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.home.no_set_permission")));
         return;
     }
 
     let name = raw_name.unwrap_or("home");
-    if let Err(reason) = validate_point_name(name, cfg.home.max_name_length, cfg.home.restrict_names) {
+    if let Err(reason) = validate_point_name_for_player(uuid, name, cfg.home.max_name_length, cfg.home.restrict_names) {
         let _ = caller.tell(host, text::error(prefix, reason));
         return;
     }
 
     let Some(pos) = capture_player_position(host, caller) else {
-        let _ = caller.tell(host, text::error(prefix, &i18n::get("common.position_unavailable")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "common.position_unavailable")));
         return;
     };
     if !cfg.home.allowed_worlds.is_empty()
@@ -71,7 +91,7 @@ pub fn handle_sethome(
     {
         let _ = caller.tell(
             host,
-            text::error(prefix, &i18n::get("teleport.home.restricted_dimension")),
+            text::error(prefix, &i18n::get_for_player(uuid, "teleport.home.restricted_dimension")),
         );
         return;
     }
@@ -84,10 +104,10 @@ pub fn handle_sethome(
     };
 
     let caller_name = caller.name(host).unwrap_or_else(|| "Player".to_string());
-    let _ = db.upsert_player(caller.uuid(), &caller_name);
+    let _ = db.upsert_player(uuid, &caller_name);
 
     match db.upsert_home(
-        caller.uuid(),
+        uuid,
         name,
         &pos,
         max_homes,
@@ -95,27 +115,27 @@ pub fn handle_sethome(
         cfg.home.case_insensitive,
     ) {
         Ok(UpsertHomeResult::Created) => {
-            cache.refresh_player_homes(db, caller.uuid());
-            let _ = caller.tell(host, text::success(prefix, i18n::fmt("teleport.home.created", &[("name", name)])));
+            cache.refresh_player_homes(db, uuid);
+            let _ = caller.tell(host, text::success(prefix, i18n::fmt_for_player(uuid, "teleport.home.created", &[("name", name)])));
         }
         Ok(UpsertHomeResult::Updated) => {
-            cache.refresh_player_homes(db, caller.uuid());
-            let _ = caller.tell(host, text::success(prefix, i18n::fmt("teleport.home.updated", &[("name", name)])));
+            cache.refresh_player_homes(db, uuid);
+            let _ = caller.tell(host, text::success(prefix, i18n::fmt_for_player(uuid, "teleport.home.updated", &[("name", name)])));
         }
         Ok(UpsertHomeResult::LimitReached { max }) => {
             let _ = caller.tell(
                 host,
-                text::warn(prefix, i18n::fmt("teleport.home.limit_reached", &[("max", &max.to_string())])),
+                text::warn(prefix, i18n::fmt_for_player(uuid, "teleport.home.limit_reached", &[("max", &max.to_string())])),
             );
         }
         Ok(UpsertHomeResult::AlreadyExists) => {
             let _ = caller.tell(
                 host,
-                text::warn(prefix, i18n::fmt("teleport.home.already_exists", &[("name", name)])),
+                text::warn(prefix, i18n::fmt_for_player(uuid, "teleport.home.already_exists", &[("name", name)])),
             );
         }
         Err(e) => {
-            let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
+            let _ = caller.tell(host, text::error(prefix, i18n::fmt_for_player(uuid, "teleport.back.db_error", &[("err", &e)])));
         }
     }
 }
@@ -129,40 +149,41 @@ pub fn handle_delhome(
     name: &str,
 ) {
     let prefix = &cfg.general.message_prefix;
+    let uuid = caller.uuid();
     if !cfg.home.enabled {
-        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.home.disabled")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.home.disabled")));
         return;
     }
     if !permissions::has_perm(host, caller, &HOME_DELETE) {
-        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.home.no_delete_permission")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.home.no_delete_permission")));
         return;
     }
     if name.eq_ignore_ascii_case("all") {
-        match db.delete_all_homes(caller.uuid()) {
+        match db.delete_all_homes(uuid) {
             Ok(count) => {
-                cache.refresh_player_homes(db, caller.uuid());
+                cache.refresh_player_homes(db, uuid);
                 let _ = caller.tell(
                     host,
-                    text::success(prefix, i18n::fmt("teleport.home.deleted_all", &[("count", &count.to_string())])),
+                    text::success(prefix, i18n::fmt_for_player(uuid, "teleport.home.deleted_all", &[("count", &count.to_string())])),
                 );
             }
             Err(e) => {
-                let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
+                let _ = caller.tell(host, text::error(prefix, i18n::fmt_for_player(uuid, "teleport.back.db_error", &[("err", &e)])));
             }
         }
         return;
     }
 
-    match db.delete_home(caller.uuid(), name, cfg.home.case_insensitive) {
+    match db.delete_home(uuid, name, cfg.home.case_insensitive) {
         Ok(true) => {
-            cache.refresh_player_homes(db, caller.uuid());
-            let _ = caller.tell(host, text::success(prefix, i18n::fmt("teleport.home.deleted", &[("name", name)])));
+            cache.refresh_player_homes(db, uuid);
+            let _ = caller.tell(host, text::success(prefix, i18n::fmt_for_player(uuid, "teleport.home.deleted", &[("name", name)])));
         }
         Ok(false) => {
-            let _ = caller.tell(host, text::warn(prefix, i18n::fmt("teleport.home.not_found", &[("name", name)])));
+            let _ = caller.tell(host, text::warn(prefix, i18n::fmt_for_player(uuid, "teleport.home.not_found", &[("name", name)])));
         }
         Err(e) => {
-            let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
+            let _ = caller.tell(host, text::error(prefix, i18n::fmt_for_player(uuid, "teleport.back.db_error", &[("err", &e)])));
         }
     }
 }
@@ -175,55 +196,56 @@ pub fn handle_homes_list(
     owner_filter: Option<&str>,
 ) {
     let prefix = &cfg.general.message_prefix;
+    let uuid = caller.uuid();
     if !cfg.home.enabled {
-        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.home.disabled")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.home.disabled")));
         return;
     }
     if !permissions::has_perm(host, caller, &HOME_LIST) {
-        let _ = caller.tell(host, text::error(prefix, &i18n::get("common.no_permission")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "common.no_permission")));
         return;
     }
 
     let (target_uuid, display_owner) = match owner_filter {
         Some(owner_name) => {
             if !permissions::has_perm(host, caller, &HOME_OTHER) {
-                let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.home.no_others_view_permission")));
+                let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.home.no_others_view_permission")));
                 return;
             }
             match db.find_player_by_name(owner_name) {
                 Ok(Some(rec)) => match parse_uuid(&rec.uuid) {
                     Some(u) => (u, rec.last_name),
                     None => {
-                        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.home.invalid_uuid_record")));
+                        let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.home.invalid_uuid_record")));
                         return;
                     }
                 },
                 _ => {
                     let _ = caller.tell(
                         host,
-                        text::warn(prefix, i18n::fmt("teleport.home.player_not_found", &[("name", owner_name)])),
+                        text::warn(prefix, i18n::fmt_for_player(uuid, "teleport.home.player_not_found", &[("name", owner_name)])),
                     );
                     return;
                 }
             }
         }
-        None => (caller.uuid(), "Your".to_string()),
+        None => (uuid, i18n::get_for_player(uuid, "teleport.home.your_owner")),
     };
 
     let homes = match db.list_homes(target_uuid) {
         Ok(list) => list,
         Err(e) => {
-            let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
+            let _ = caller.tell(host, text::error(prefix, i18n::fmt_for_player(uuid, "teleport.back.db_error", &[("err", &e)])));
             return;
         }
     };
 
     if homes.is_empty() {
-        let _ = caller.tell(host, text::info(prefix, &i18n::get("teleport.home.empty")));
+        let _ = caller.tell(host, text::info(prefix, &i18n::get_for_player(uuid, "teleport.home.empty")));
         return;
     }
 
-    let mut msg = text::prefixed(prefix, i18n::fmt("teleport.home.list_header", &[("owner", &display_owner), ("count", &homes.len().to_string())]), "gold");
+    let mut msg = text::prefixed(prefix, i18n::fmt_for_player(uuid, "teleport.home.list_header", &[("owner", &display_owner), ("count", &homes.len().to_string())]), "gold");
     for (idx, h) in homes.iter().enumerate() {
         if idx > 0 {
             msg = msg.append(text::colored(", ", "gray"));
@@ -233,15 +255,15 @@ pub fn handle_homes_list(
         } else {
             format!("/home {}", h.name)
         };
-        msg = msg.append(text::clickable_command(
-            &h.name,
-            "aqua",
-            &cmd,
-            &format!(
-                "Teleport to '{}' ({}: {:.0}, {:.0}, {:.0})",
-                h.name, h.pos.world, h.pos.x, h.pos.y, h.pos.z
-            ),
-        ));
+        let x = format!("{:.0}", h.pos.x);
+        let y = format!("{:.0}", h.pos.y);
+        let z = format!("{:.0}", h.pos.z);
+        let hover = i18n::fmt_for_player(
+            uuid,
+            "teleport.home.hover",
+            &[("name", &h.name), ("world", &h.pos.world), ("x", &x), ("y", &y), ("z", &z)],
+        );
+        msg = msg.append(text::clickable_command(&h.name, "aqua", &cmd, &hover));
     }
     let _ = caller.tell(host, msg);
 }
@@ -257,15 +279,15 @@ pub fn handle_home_command(
     args: &[&str],
 ) {
     let prefix = &cfg.general.message_prefix;
+    let uuid = caller.uuid();
     if !cfg.home.enabled {
-        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.home.disabled")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.home.disabled")));
         return;
     }
 
     match args {
         [] => {
-            // `/home` with no args: teleport to "home" if only 1/default exists, or list.
-            if let Ok(list) = db.list_homes(caller.uuid()) {
+            if let Ok(list) = db.list_homes(uuid) {
                 if list.len() == 1 {
                     tp_to_home(host, db, cfg, engine, caller, &list[0].name);
                     return;
@@ -301,7 +323,7 @@ pub fn handle_home_command(
         _ => {
             let _ = caller.tell(
                 host,
-                text::warn(prefix, &i18n::get("teleport.home.usage")),
+                text::warn(prefix, &i18n::get_for_player(uuid, "teleport.home.usage")),
             );
         }
     }
@@ -316,31 +338,32 @@ fn tp_to_home(
     raw: &str,
 ) {
     let prefix = &cfg.general.message_prefix;
+    let uuid = caller.uuid();
     if !permissions::has_perm(host, caller, &HOME_TP) {
-        let _ = caller.tell(host, text::error(prefix, &i18n::get("common.no_permission")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "common.no_permission")));
         return;
     }
 
     let (owner_uuid, home_name, label) = if let Some((owner_name, hname)) = raw.split_once(':') {
         if !permissions::has_perm(host, caller, &HOME_OTHER) {
-            let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.home.no_others_tp_permission")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.home.no_others_tp_permission")));
             return;
         }
         match db.find_player_by_name(owner_name) {
             Ok(Some(rec)) => match parse_uuid(&rec.uuid) {
                 Some(u) => (u, hname, format!("{}:{}", rec.last_name, hname)),
                 None => {
-                    let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.home.invalid_uuid")));
+                    let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.home.invalid_uuid")));
                     return;
                 }
             },
             _ => {
-                let _ = caller.tell(host, text::warn(prefix, i18n::fmt("teleport.home.player_not_found", &[("name", owner_name)])));
+                let _ = caller.tell(host, text::warn(prefix, i18n::fmt_for_player(uuid, "teleport.home.player_not_found", &[("name", owner_name)])));
                 return;
             }
         }
     } else {
-        (caller.uuid(), raw, raw.to_string())
+        (uuid, raw, raw.to_string())
     };
 
     match db.get_home(owner_uuid, home_name, cfg.home.case_insensitive) {
@@ -355,14 +378,14 @@ fn tp_to_home(
                 cfg.home.cooldown_seconds,
                 &BYPASS_CD_HOME,
                 true,
-                i18n::fmt("teleport.home.teleported", &[("name", &label)]),
+                i18n::fmt_for_player(uuid, "teleport.home.teleported", &[("name", &label)]),
             );
         }
         Ok(None) => {
-            let _ = caller.tell(host, text::warn(prefix, i18n::fmt("teleport.home.not_found", &[("name", &label)])));
+            let _ = caller.tell(host, text::warn(prefix, i18n::fmt_for_player(uuid, "teleport.home.not_found", &[("name", &label)])));
         }
         Err(e) => {
-            let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
+            let _ = caller.tell(host, text::error(prefix, i18n::fmt_for_player(uuid, "teleport.back.db_error", &[("err", &e)])));
         }
     }
 }

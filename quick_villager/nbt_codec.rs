@@ -4,7 +4,9 @@ use crate::config::QuickVillagerConfig;
 use crate::util::nbt::{encode_vanilla_net_nbt, get_compound, get_i32, get_str, set_i32, set_str};
 
 use super::textures::resolve_profile_component;
-use super::trade_lore::{build_display_name, build_lore, is_baby, villager_profession_owned};
+use super::trade_lore::{
+    build_display_name_for_lang, build_lore_for_lang, is_baby, villager_profession_owned,
+};
 
 pub const PAYLOAD_ROOT_KEY: &str = "akai_quick_villager";
 pub const SCHEMA_VERSION: i32 = 1;
@@ -111,8 +113,23 @@ pub fn encode_villager_item_core(
     pickup_uid: &str,
     cfg: &QuickVillagerConfig,
 ) -> Result<(ItemStack, mod_api::Text, Vec<mod_api::Text>), String> {
+    encode_villager_item_core_with_lang(None, head_key, entity_type, raw_nbt, pickup_uid, cfg, "zh_cn")
+}
+
+/// Validates and serializes a captured villager/zombie_villager/wandering_trader into a `minecraft:player_head` ItemStack
+/// localized to the picking-up player's client language (`lang`), using native Minecraft translation
+/// components for item/block/enchantment/profession names.
+pub fn encode_villager_item_core_with_lang(
+    host: Option<&dyn Host>,
+    head_key: mod_api::ItemKey,
+    entity_type: &str,
+    raw_nbt: &Compound,
+    pickup_uid: &str,
+    cfg: &QuickVillagerConfig,
+    lang: &str,
+) -> Result<(ItemStack, mod_api::Text, Vec<mod_api::Text>), String> {
     if contains_nested_quick_villager(&Tag::Compound(raw_nbt.clone()), 0) {
-        return Err(crate::util::i18n::get("quick_villager.nested_item_error"));
+        return Err(crate::util::i18n::get_for(lang, "quick_villager.nested_item_error"));
     }
 
     let sanitized = sanitize_entity_nbt(raw_nbt);
@@ -120,9 +137,13 @@ pub fn encode_villager_item_core(
         .map(|b| b.len())
         .map_err(|e| format!("failed to measure entity NBT size: {e}"))?;
     if encoded_size > cfg.max_nbt_bytes {
-        return Err(format!(
-            "captured entity NBT exceeds max_nbt_bytes ({encoded_size} > {})",
-            cfg.max_nbt_bytes
+        return Err(crate::util::i18n::fmt_for(
+            lang,
+            "quick_villager.nbt_too_large",
+            &[
+                ("size", &encoded_size.to_string()),
+                ("max", &cfg.max_nbt_bytes.to_string()),
+            ],
         ));
     }
 
@@ -160,8 +181,8 @@ pub fn encode_villager_item_core(
         .apply_components(&patch)
         .map_err(|e| format!("failed to apply head components: {e:?}"))?;
 
-    let display_name = build_display_name(entity_type, &sanitized);
-    let lore = build_lore(entity_type, &sanitized, cfg);
+    let display_name = build_display_name_for_lang(entity_type, &sanitized, lang);
+    let lore = build_lore_for_lang(host, entity_type, &sanitized, cfg, lang);
     Ok((stack, display_name, lore))
 }
 
@@ -172,13 +193,14 @@ pub fn encode_villager_item(
     raw_nbt: &Compound,
     pickup_uid: &str,
     cfg: &QuickVillagerConfig,
+    lang: &str,
 ) -> Result<ItemStack, String> {
     let head_id = Identifier::parse("minecraft:player_head").map_err(|e| format!("{e}"))?;
     let head_key = host
         .item_key(&head_id)
         .ok_or_else(|| "minecraft:player_head unavailable".to_string())?;
     let (mut stack, display_name, lore) =
-        encode_villager_item_core(head_key, entity_type, raw_nbt, pickup_uid, cfg)?;
+        encode_villager_item_core_with_lang(Some(host), head_key, entity_type, raw_nbt, pickup_uid, cfg, lang)?;
     stack
         .set_display(host, Some(&display_name), &lore)
         .map_err(|e| format!("failed to set head display text: {e:?}"))?;
@@ -284,10 +306,7 @@ mod tests {
             encode_villager_item_core(head_key, "minecraft:villager", &raw, "uid-1", &cfg)
                 .expect("encodes cleanly");
         assert_eq!(item.count(), 1);
-        assert_eq!(
-            name,
-            crate::util::text::non_italic("村民（农民）", "yellow")
-        );
+        assert_eq!(name.plain(), "村民（农民）");
         assert!(!lore.is_empty());
 
         let decoded = decode_villager_item(&item).expect("decodes cleanly");

@@ -912,7 +912,11 @@ impl ExchangeEngine {
             let _ = w.write_utf(key, 32_767);
             send_sync(sink, uuid, PacketType::Message, &w.into_bytes());
         } else {
-            let msg = crate::util::i18n::fmt("syncmatica.notice", &[("msg_type", msg_type.as_str()), ("key", key)]);
+            let msg = crate::util::i18n::fmt_for_player(
+                uuid,
+                "syncmatica.notice",
+                &[("msg_type", msg_type.as_str()), ("key", key)],
+            );
             sink.tell_warn(uuid, &cfg.general.message_prefix, &msg);
         }
     }

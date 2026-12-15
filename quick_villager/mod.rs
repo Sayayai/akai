@@ -61,7 +61,10 @@ impl QuickVillagerModule {
             if !permissions::has_perm(host, player, &QUICKVILLAGER_PLACE) {
                 let _ = player.tell(
                     host,
-                    text::error(&general.message_prefix, &i18n::get("quick_villager.no_place_permission")),
+                    text::error(
+                        &general.message_prefix,
+                        &i18n::get_for_player(player.uuid(), "quick_villager.no_place_permission"),
+                    ),
                 );
                 return Some(InteractionResult::Fail);
             }
@@ -135,7 +138,10 @@ impl QuickVillagerModule {
         {
             let _ = player.tell(
                 host,
-                text::warn(&general.message_prefix, &i18n::get("quick_villager.trading_locked")),
+                text::warn(
+                    &general.message_prefix,
+                    &i18n::get_for_player(player.uuid(), "quick_villager.trading_locked"),
+                ),
             );
             return Some(InteractionResult::Fail);
         }
@@ -153,7 +159,11 @@ impl QuickVillagerModule {
                     host,
                     text::warn(
                         &general.message_prefix,
-                        i18n::fmt("quick_villager.cooldown", &[("secs", &secs.to_string())]),
+                        i18n::fmt_for_player(
+                            player.uuid(),
+                            "quick_villager.cooldown",
+                            &[("secs", &secs.to_string())],
+                        ),
                     ),
                 );
                 return Some(InteractionResult::Fail);
@@ -181,13 +191,17 @@ impl QuickVillagerModule {
         if !has_free_slot && cfg.inventory_full_action.eq_ignore_ascii_case("deny") {
             let _ = player.tell(
                 host,
-                text::warn(&general.message_prefix, &i18n::get("quick_villager.inventory_full")),
+                text::warn(
+                    &general.message_prefix,
+                    &i18n::get_for_player(player.uuid(), "quick_villager.inventory_full"),
+                ),
             );
             return Some(InteractionResult::Fail);
         }
 
         let pickup_uid = crate::util::crypto::format_uuid(random_uuid());
-        let item = match encode_villager_item(host, event.kind, &raw_nbt, &pickup_uid, cfg) {
+        let player_lang = i18n::player_language(player.uuid());
+        let item = match encode_villager_item(host, event.kind, &raw_nbt, &pickup_uid, cfg, &player_lang) {
             Ok(stack) => stack,
             Err(reason) => {
                 let _ = player.tell(host, text::error(&general.message_prefix, reason));
@@ -256,7 +270,10 @@ impl QuickVillagerModule {
         if !permissions::has_perm(host, player, &QUICKVILLAGER_PLACE) {
             let _ = player.tell(
                 host,
-                text::error(&general.message_prefix, &i18n::get("quick_villager.no_place_permission")),
+                text::error(
+                    &general.message_prefix,
+                    &i18n::get_for_player(player.uuid(), "quick_villager.no_place_permission"),
+                ),
             );
             event.cancelled = true;
             *event.cancellation_result = InteractionResult::Fail;
@@ -342,7 +359,11 @@ impl QuickVillagerModule {
                         host,
                         text::error(
                             &general.message_prefix,
-                            i18n::fmt("quick_villager.corrupt_item", &[("err", &format!("{err:?}"))]),
+                            i18n::fmt_for_player(
+                                player.uuid(),
+                                "quick_villager.corrupt_item",
+                                &[("err", &format!("{err:?}"))],
+                            ),
                         ),
                     );
                     return None;
@@ -387,7 +408,10 @@ impl QuickVillagerModule {
                 }
                 let _ = player.tell(
                     host,
-                    text::error(&general.message_prefix, &i18n::get("quick_villager.summon_failed")),
+                    text::error(
+                        &general.message_prefix,
+                        &i18n::get_for_player(player.uuid(), "quick_villager.summon_failed"),
+                    ),
                 );
                 None
             }
