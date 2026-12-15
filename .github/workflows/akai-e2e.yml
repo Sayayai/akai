@@ -131,7 +131,8 @@ jobs:
           assert engine.is_file(), f"missing engine: {engine}"
           assert (out_dir / "libakai.so").is_file(), "missing libakai.so"
           meta = json.loads((out_dir / "native-mods.json").read_text(encoding="utf-8"))
-          assert meta["mods"][0]["id"] == "akai"
+          assert meta["libraries"][0]["mod"] == "akai", f"unexpected native-mods.json: {meta}"
+          assert meta["libraries"][0]["file"] == "libakai.so", f"unexpected native-mods.json: {meta}"
           print("[CI] Verified native server dylib build:", out_dir / "libakai.so")
           PY
 
