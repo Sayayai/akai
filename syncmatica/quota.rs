@@ -45,13 +45,10 @@ pub fn player_placement_count(storage: &PlacementStorage, player_uuid: u128) -> 
 pub fn check_can_register_placement(
     cfg: &AkaiConfig,
     storage: &PlacementStorage,
-    placement: &ServerPlacement,
+    _placement: &ServerPlacement,
     player_uuid: u128,
     bypass_quota: bool,
 ) -> Result<(), QuotaRejectReason> {
-    if storage.get(&placement.id).is_some() {
-        return Ok(());
-    }
     if storage.len() >= cfg.syncmatica.max_placements_global {
         return Err(QuotaRejectReason::GlobalPlacementLimit);
     }

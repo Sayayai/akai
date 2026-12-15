@@ -71,6 +71,9 @@ impl QuickVillagerModule {
             if cfg.require_shift_place && !player.is_secondary_use_active(host).unwrap_or(false) {
                 return None;
             }
+            if event.entity < 0 || player.is_spectator(host).unwrap_or(false) {
+                return None;
+            }
             let vehicle = host.entity(event.entity as u32)?;
             let pos = vehicle.position(host)?;
             let Some(spawned_id) = self.consume_and_summon(
@@ -112,12 +115,15 @@ impl QuickVillagerModule {
             return None;
         }
 
+        if event.entity < 0 || player.is_spectator(host).unwrap_or(false) {
+            return None;
+        }
         let target = host.entity(event.entity as u32)?;
         if !target.added_to_level(host) {
             return None;
         }
         if let Some(living) = host.living(target)
-            && living.health(host).unwrap_or(0.0) <= 0.0
+            && !living.health(host).is_some_and(|hp| hp.is_finite() && hp > 0.0)
         {
             return None;
         }
@@ -249,23 +255,29 @@ impl QuickVillagerModule {
         cfg: &QuickVillagerConfig,
         general: &GeneralConfig,
     ) -> Flow {
-        if !cfg.enabled {
-            return Flow::Continue;
-        }
         let Some(stack) = event.click.stack else {
             return Flow::Continue;
         };
         let Some(payload) = decode_villager_item(stack) else {
             return Flow::Continue;
         };
-        let Some(player) = host.player(event.click.player) else {
-            return Flow::Continue;
-        };
-        if player.is_spectator(host).unwrap_or(false) {
-            return Flow::Continue;
+        // Never allow vanilla to place a QuickVillager player_head as a skull block (which strips custom_data).
+        if !cfg.enabled {
+            event.cancelled = true;
+            *event.cancellation_result = InteractionResult::Fail;
+            return Flow::Cancel;
         }
-        if cfg.require_shift_place && !player.is_secondary_use_active(host).unwrap_or(false) {
-            return Flow::Continue;
+        let Some(player) = host.player(event.click.player) else {
+            event.cancelled = true;
+            *event.cancellation_result = InteractionResult::Fail;
+            return Flow::Cancel;
+        };
+        if player.is_spectator(host).unwrap_or(false)
+            || (cfg.require_shift_place && !player.is_secondary_use_active(host).unwrap_or(false))
+        {
+            event.cancelled = true;
+            *event.cancellation_result = InteractionResult::Fail;
+            return Flow::Cancel;
         }
         if !permissions::has_perm(host, player, &QUICKVILLAGER_PLACE) {
             let _ = player.tell(
@@ -281,14 +293,17 @@ impl QuickVillagerModule {
         }
 
         let Some(dim_id) = player.dimension(host) else {
-            return Flow::Continue;
+            event.cancelled = true;
+            *event.cancellation_result = InteractionResult::Fail;
+            return Flow::Cancel;
         };
         let dim_str = dim_id.to_string();
-
+        let face = event.click.hit.face;
+        let y_adjust = if face == [0, -1, 0] { -1 } else { 0 };
         let place_pos = [
-            (event.click.pos[0] + event.click.hit.face[0]) as f64 + 0.5,
-            (event.click.pos[1] + event.click.hit.face[1]) as f64,
-            (event.click.pos[2] + event.click.hit.face[2]) as f64 + 0.5,
+            (event.click.pos[0] + face[0]) as f64 + 0.5,
+            (event.click.pos[1] + face[1] + y_adjust) as f64,
+            (event.click.pos[2] + face[2]) as f64 + 0.5,
         ];
 
         if self
@@ -384,16 +399,14 @@ impl QuickVillagerModule {
             .into_iter()
             .find(|(s, _)| *s == slot)
             .map(|(_, st)| st)?;
+        // Verify the slot still holds this exact villager head and is a single-item stack.
+        let slot_payload = decode_villager_item(&orig_slot_stack)?;
+        if slot_payload.pickup_uid != payload.pickup_uid || orig_slot_stack.count() != 1 {
+            return None;
+        }
 
         if should_consume {
-            let next_stack = if orig_slot_stack.count() > 1 {
-                let mut rem = orig_slot_stack.clone();
-                let _ = rem.set_count(rem.count() - 1);
-                Some(rem)
-            } else {
-                None
-            };
-            if player.set_inventory_slot(host, slot, next_stack).is_err() {
+            if player.set_inventory_slot(host, slot, None).is_err() {
                 return None;
             }
         }

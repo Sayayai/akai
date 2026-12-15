@@ -33,7 +33,7 @@ pub struct AkaiMod {
     config: Arc<OnceLock<Arc<ConfigManager>>>,
     db: Mutex<Option<Arc<Database>>>,
     position_cache: Arc<PositionCache>,
-    quick_shulker: QuickShulkerModule,
+    quick_shulker: Arc<QuickShulkerModule>,
     quick_villager: QuickVillagerModule,
     teleport: TeleportModule,
     info: InfoModule,
@@ -47,7 +47,7 @@ impl Default for AkaiMod {
             config: Arc::new(OnceLock::new()),
             db: Mutex::new(None),
             position_cache: Arc::new(PositionCache::new()),
-            quick_shulker: QuickShulkerModule::new(),
+            quick_shulker: Arc::new(QuickShulkerModule::new()),
             quick_villager: QuickVillagerModule::new(),
             teleport: TeleportModule::new(),
             info: InfoModule::new(),
@@ -63,15 +63,16 @@ impl AkaiMod {
             return Arc::clone(existing);
         }
         let cfg_path = instance_dir.join("config").join("akai.toml");
-        let mgr = match ConfigManager::load_or_create(cfg_path) {
+        let mgr = match ConfigManager::load_or_create(cfg_path.clone()) {
             Ok(m) => Arc::new(m),
             Err(e) => {
                 log::error!("[akai] config init error, using defaults: {e}");
-                Arc::new(ConfigManager::in_memory(AkaiConfig::default()))
+                Arc::new(ConfigManager::with_path(cfg_path, AkaiConfig::default()))
             }
         };
         let _ = self.config.set(Arc::clone(&mgr));
         let bound = Arc::clone(self.config.get().unwrap_or(&mgr));
+        self.quick_shulker.bind_config(Arc::clone(&bound));
         self.servux.bind_config(Arc::clone(&bound));
         self.syncmatica.bind_config(Arc::clone(&bound));
         bound
@@ -127,6 +128,7 @@ impl Hooks for AkaiMod {
             Arc::clone(&self.syncmatica),
         );
         self.teleport.register_tickets(r);
+        self.quick_shulker.register_channels(r);
         self.servux.register_channels(r);
         self.syncmatica.register_channels(r);
     }
@@ -225,7 +227,8 @@ impl Hooks for AkaiMod {
     fn server_stopping(&self, host: &mut dyn ServerHost, _event: &mut ServerStoppingEvent) {
         self.teleport.on_server_stopping(host);
         self.syncmatica.on_server_stopping();
-        if let Some(db) = self.db.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(db) = db {
             db.checkpoint_wal();
         }
     }
@@ -252,8 +255,26 @@ impl Hooks for AkaiMod {
             self.teleport
                 .on_player_logged_in(host, &db, &self.position_cache, player);
         }
+        self.quick_shulker
+            .on_player_logged_in(host, player, &cfg.quick_shulker);
         self.info.on_player_logged_in(host, player, &cfg.info);
         self.syncmatica.on_player_logged_in(host, player);
+    }
+
+    fn player_respawned(&self, host: &mut dyn ServerHost, event: &mut mod_api::PlayerRespawnedEvent<'_>) {
+        if let Some(player) = host.player(event.player) {
+            self.teleport.engine.register_player(player.uuid(), player.entity().id() as i32);
+        }
+    }
+
+    fn player_changed_dimension(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut mod_api::PlayerChangedDimensionEvent<'_>,
+    ) {
+        if let Some(player) = host.player(event.player) {
+            self.teleport.engine.register_player(player.uuid(), player.entity().id() as i32);
+        }
     }
 
     fn player_logged_out(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {

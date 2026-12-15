@@ -135,7 +135,7 @@ pub fn classify_item_id(
             input_slots: 3,
             is_anvil: false,
         }),
-        "minecraft:anvil" | "minecraft:chipped_anvil" | "minecraft:damaged_anvil" if cfg.anvil => {
+        "minecraft:anvil" | "minecraft:chipped_anvil" | "minecraft:damaged_anvil" if cfg.anvil && stack.count() == 1 => {
             Some(QuickTarget::Station {
                 menu_id: "minecraft:anvil",
                 keep_ids: &[

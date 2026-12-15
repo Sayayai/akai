@@ -85,3 +85,12 @@ fn servux_nbt_codecs_mobcaps_scaling_structures_and_privacy() {
     assert_eq!(player_nbt.get(&"EnderItems".into()), Some(&Tag::List(Vec::new())));
     assert!(player_nbt.contains_key(&"Health".into()));
 }
+
+#[test]
+fn servux_mod_string_matches_tweakeroo_and_minihud_handshake_prefix() {
+    use akai::modules::servux::SERVUX_MOD_STRING;
+    assert!(
+        SERVUX_MOD_STRING.starts_with("servux-fabric-"),
+        "Tweakeroo/MiniHUD 26.3 reject servux metadata unless servux starts with servux-fabric-"
+    );
+}

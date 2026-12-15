@@ -88,7 +88,7 @@ pub struct Database {
 
 impl Database {
     pub fn open(path: &Path, wal_mode: bool) -> Result<Self, String> {
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("failed to create db dir {}: {e}", parent.display()))?;
         }
@@ -829,7 +829,7 @@ impl Database {
             return Ok(());
         }
         let uuid_str = format_uuid(player_uuid);
-        let expires_at = now_epoch_millis().saturating_add((duration_secs as i64) * 1000);
+        let expires_at = now_epoch_millis().saturating_add(i64::try_from(duration_secs).unwrap_or(i64::MAX).saturating_mul(1000));
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "INSERT INTO cooldowns (player_uuid, action_type, expires_at)

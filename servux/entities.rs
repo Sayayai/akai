@@ -8,12 +8,11 @@ use crate::permissions::{
     self, SERVUX_ENTITIES, SERVUX_ENTITIES_PLAYER_ENDER, SERVUX_ENTITIES_PLAYER_INV,
 };
 use crate::util::nbt::{
-    decode_servux_data_nbt, decode_vanilla_net_nbt, encode_servux_data_nbt, encode_vanilla_net_nbt,
-    set_i32, set_str,
+    decode_vanilla_net_nbt, encode_servux_data_nbt, encode_vanilla_net_nbt, set_i32, set_str,
 };
 use crate::util::wire::{WireReader, WireWriter};
 
-use super::packet_splitter::PacketSplitter;
+use super::packet_splitter::{MAX_TOTAL_PER_PACKET_S2C, PacketSplitter};
 
 pub const CHANNEL_ENTITIES: &str = "servux:entity_data";
 pub const PROTOCOL_VERSION: i32 = 2;
@@ -80,7 +79,7 @@ impl EntitiesProvider {
                 set_str(&mut meta, "name", "entity_data");
                 set_str(&mut meta, "id", CHANNEL_ENTITIES);
                 set_i32(&mut meta, "version", PROTOCOL_VERSION);
-                set_str(&mut meta, "servux", "Akai-0.1.0");
+                set_str(&mut meta, "servux", super::SERVUX_MOD_STRING);
 
                 let mut w = WireWriter::with_capacity(128);
                 w.write_varint(S2C_METADATA);
@@ -92,7 +91,6 @@ impl EntitiesProvider {
                 );
             }
             C2S_UNREGISTER_REPLY => {
-                let _ = decode_servux_data_nbt(&mut reader);
                 self.on_player_logged_out(uuid);
             }
             C2S_BLOCK_ENTITY_REQUEST => {
@@ -119,13 +117,16 @@ impl EntitiesProvider {
                     splitter,
                 )?;
             }
-            C2S_NBT_RESPONSE_DATA => {
-                let _ = splitter.receive_compound_chunk(uuid, CHANNEL_ENTITIES, reader.read_rest())?;
-            }
             _ => {}
         }
         Ok(())
     }
+}
+
+fn max_query_dist_sq(host: &dyn ServerHost) -> f64 {
+    let view_dist = host.server_view_distance().unwrap_or(10).clamp(2, 32);
+    let blocks = f64::from((view_dist + 2) * 16).max(256.0);
+    blocks * blocks
 }
 
 pub fn send_block_entity_nbt(
@@ -140,7 +141,20 @@ pub fn send_block_entity_nbt(
     let Some(level) = player.level(host) else {
         return Ok(());
     };
+    if !level.is_loaded(host, pos) {
+        return Ok(());
+    }
+    if let Some(p_pos) = player.entity().position(host) {
+        let dx = p_pos[0] - (f64::from(pos[0]) + 0.5);
+        let dz = p_pos[2] - (f64::from(pos[2]) + 0.5);
+        if dx * dx + dz * dz > max_query_dist_sq(host) {
+            return Ok(());
+        }
+    }
     let Some(be) = host.block_entity(level, pos) else {
+        return Ok(());
+    };
+    let Some(kind) = be.kind(host) else {
         return Ok(());
     };
     let Some(mut data) = be.data(host) else {
@@ -149,20 +163,20 @@ pub fn send_block_entity_nbt(
     set_i32(&mut data, "x", pos[0]);
     set_i32(&mut data, "y", pos[1]);
     set_i32(&mut data, "z", pos[2]);
-    if let Some(kind) = be.kind(host) {
-        set_str(&mut data, "id", &kind.id(host));
-    }
+    set_str(&mut data, "id", &kind.id(host));
 
+    let _ = (split_type, splitter);
     let nbt_bytes = encode_servux_data_nbt(&data)?;
-    if nbt_bytes.len() <= 32_768 {
-        let mut w = WireWriter::with_capacity(nbt_bytes.len() + 16);
-        w.write_varint(simple_type);
-        w.write_block_pos(pos);
-        w.write_bytes(&nbt_bytes);
-        let _ = player.send_payload(host, &PayloadId(channel.to_string()), PayloadBytes(w.into_bytes()));
-    } else {
-        splitter.send_split_compound(host, player, channel, split_type, &data)?;
+    if nbt_bytes.len().saturating_add(16) > MAX_TOTAL_PER_PACKET_S2C {
+        return Ok(());
     }
+    // Upstream Servux always sends SIMPLE block entity responses directly (Tweakeroo 26.3
+    // ServuxTweaksHandler does not decode S2C_NBT_RESPONSE_DATA type 11 for block responses).
+    let mut w = WireWriter::with_capacity(nbt_bytes.len() + 16);
+    w.write_varint(simple_type);
+    w.write_block_pos(pos);
+    w.write_bytes(&nbt_bytes);
+    let _ = player.send_payload(host, &PayloadId(channel.to_string()), PayloadBytes(w.into_bytes()));
     Ok(())
 }
 
@@ -178,13 +192,29 @@ pub fn send_entity_nbt(
     if entity_id < 0 {
         return Ok(());
     }
+    let Some(req_level) = requester.level(host) else {
+        return Ok(());
+    };
     let Some(entity) = host.entity(entity_id as u32) else {
         return Ok(());
     };
-    let Some(mut data) = entity.nbt(host) else {
+    if entity.level(host) != Some(req_level) {
+        return Ok(());
+    }
+    if let (Some(req_pos), Some(ent_pos)) = (
+        requester.entity().position(host),
+        entity.position(host),
+    ) {
+        let dx = req_pos[0] - ent_pos[0];
+        let dz = req_pos[2] - ent_pos[2];
+        if dx * dx + dz * dz > max_query_dist_sq(host) {
+            return Ok(());
+        }
+    }
+    let Some(kind) = entity.kind(host) else {
         return Ok(());
     };
-    let Some(kind) = entity.kind(host) else {
+    let Some(mut data) = entity.nbt(host) else {
         return Ok(());
     };
     let kind_id = kind.id(host);
@@ -197,29 +227,52 @@ pub fn send_entity_nbt(
         sanitize_other_player_nbt(&mut data, allow_inv, allow_ec);
     }
 
+    let _ = (split_type, splitter);
     let nbt_bytes = encode_servux_data_nbt(&data)?;
-    if nbt_bytes.len() <= 32_768 {
-        let mut w = WireWriter::with_capacity(nbt_bytes.len() + 16);
-        w.write_varint(simple_type);
-        w.write_varint(entity_id);
-        w.write_bytes(&nbt_bytes);
-        let _ = requester.send_payload(
-            host,
-            &PayloadId(channel.to_string()),
-            PayloadBytes(w.into_bytes()),
-        );
-    } else {
-        splitter.send_split_compound(host, requester, channel, split_type, &data)?;
+    if nbt_bytes.len().saturating_add(16) > MAX_TOTAL_PER_PACKET_S2C {
+        return Ok(());
     }
+    let mut w = WireWriter::with_capacity(nbt_bytes.len() + 16);
+    w.write_varint(simple_type);
+    w.write_varint(entity_id);
+    w.write_bytes(&nbt_bytes);
+    let _ = requester.send_payload(
+        host,
+        &PayloadId(channel.to_string()),
+        PayloadBytes(w.into_bytes()),
+    );
     Ok(())
 }
 
 pub fn sanitize_other_player_nbt(data: &mut Compound, allow_inv: bool, allow_ender: bool) {
     if !allow_inv {
         data.insert("Inventory".into(), Tag::List(Vec::new()));
+        for key in [
+            "equipment",
+            "ArmorItems",
+            "HandItems",
+            "SelectedItem",
+            "ShoulderEntityLeft",
+            "ShoulderEntityRight",
+        ] {
+            data.remove(&key.into());
+        }
     }
     if !allow_ender {
         data.insert("EnderItems".into(), Tag::List(Vec::new()));
+    }
+    for key in [
+        "RootVehicle",
+        "respawn",
+        "SpawnX",
+        "SpawnY",
+        "SpawnZ",
+        "SpawnDimension",
+        "LastDeathLocation",
+        "entered_nether_pos",
+        "recipeBook",
+    ] {
+        data.remove(&key.into());
     }
 }
 
@@ -232,11 +285,19 @@ mod tests {
         let mut nbt = Compound::new();
         nbt.insert("Inventory".into(), Tag::List(vec![Tag::Int(1)]));
         nbt.insert("EnderItems".into(), Tag::List(vec![Tag::Int(2)]));
+        nbt.insert("equipment".into(), Tag::Compound(Compound::new()));
+        nbt.insert("respawn".into(), Tag::Compound(Compound::new()));
+        nbt.insert("LastDeathLocation".into(), Tag::Compound(Compound::new()));
+        nbt.insert("recipeBook".into(), Tag::Compound(Compound::new()));
         nbt.insert("Health".into(), Tag::Float(20.0_f32.to_bits()));
 
         sanitize_other_player_nbt(&mut nbt, false, false);
         assert_eq!(nbt.get(&"Inventory".into()), Some(&Tag::List(Vec::new())));
         assert_eq!(nbt.get(&"EnderItems".into()), Some(&Tag::List(Vec::new())));
+        assert!(nbt.get(&"equipment".into()).is_none());
+        assert!(nbt.get(&"respawn".into()).is_none());
+        assert!(nbt.get(&"LastDeathLocation".into()).is_none());
+        assert!(nbt.get(&"recipeBook".into()).is_none());
         assert!(nbt.get(&"Health".into()).is_some());
     }
 }

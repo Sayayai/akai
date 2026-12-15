@@ -229,6 +229,13 @@ fn lookup_locked(guard: &I18nState, lang: &str, key: &str) -> String {
     {
         return v.clone();
     }
+    if !is_zh_code(&norm)
+        && norm != "en_us"
+        && let Some(table) = guard.overrides.get("en_us")
+        && let Some(v) = table.get(key)
+    {
+        return v.clone();
+    }
     let primary = if is_zh_code(&norm) {
         &guard.zh_builtin
     } else {
@@ -260,8 +267,11 @@ pub fn tr_for(lang: &str, zh: &'static str, en: &'static str) -> &'static str {
 mod tests {
     use super::*;
 
+    static I18N_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn language_code_detection_and_per_player_resolution() {
+        let _guard = I18N_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert!(is_zh_code("zh_cn"));
         assert!(is_zh_code("ZH-CN"));
         assert!(is_zh_code("zh_tw"));
@@ -301,6 +311,7 @@ mod tests {
 
     #[test]
     fn builtin_lookup_and_hot_reload_override() {
+        let _guard = I18N_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(
             get_for("zh_cn", "common.no_permission"),
             "你没有权限执行此操作。"

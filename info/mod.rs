@@ -1,5 +1,6 @@
 pub mod tab_hud;
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -8,7 +9,9 @@ use mod_api::{PlayerRef, ServerHost, Text};
 use crate::config::InfoConfig;
 use crate::util::i18n;
 
-use tab_hud::{build_tab_footer, build_tab_header, compute_dimension_mobcaps, read_tps_mspt};
+use tab_hud::{
+    DimensionMobCaps, build_tab_footer, build_tab_header, compute_dimension_mobcaps, read_tps_mspt,
+};
 
 /// Dedicated server information display module (`info/`):
 /// pushes Carpet-style TPS, MSPT, and per-dimension mobcap telemetry into each player's Tab list.
@@ -16,6 +19,7 @@ use tab_hud::{build_tab_footer, build_tab_header, compute_dimension_mobcaps, rea
 pub struct InfoModule {
     tick_counter: Mutex<u64>,
     was_enabled: AtomicBool,
+    cached_mobcaps: Mutex<HashMap<String, DimensionMobCaps>>,
 }
 
 impl InfoModule {
@@ -34,15 +38,18 @@ impl InfoModule {
         }
         self.was_enabled.store(true, Ordering::Relaxed);
         let (tps, mspt) = read_tps_mspt(host);
-        let mobcaps = cfg
-            .show_mobcaps
-            .then(|| compute_dimension_mobcaps(host));
         let online_count = host.players().server_players().len().max(1);
         let header = build_tab_header(cfg);
         let dim = player.dimension(host).map(|d| d.to_string());
-        let dim_caps = dim
-            .as_deref()
-            .and_then(|d| mobcaps.as_ref().and_then(|m| m.get(d)));
+        let cached = self
+            .cached_mobcaps
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dim_caps = if cfg.show_mobcaps {
+            dim.as_deref().and_then(|d| cached.get(d))
+        } else {
+            None
+        };
         let lang = i18n::player_language(player.uuid());
         let footer = build_tab_footer(cfg, tps, mspt, dim_caps, online_count, &lang);
         let _ = player.tab_list(host, &header, &footer);
@@ -80,6 +87,12 @@ impl InfoModule {
         let mobcaps = cfg
             .show_mobcaps
             .then(|| compute_dimension_mobcaps(host));
+        if let Some(ref fresh) = mobcaps {
+            *self
+                .cached_mobcaps
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = fresh.clone();
+        }
         let online_count = players.len();
         let header = build_tab_header(cfg);
 

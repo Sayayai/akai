@@ -235,3 +235,30 @@ fn bundling_overflow_and_inventory_and_container_right_click_queue() {
     disabled.enabled = false;
     assert_eq!(handle_container_click_with_perm(&mut host, &mut ev_noperm, &disabled, &menus, &queue, true), Flow::Continue);
 }
+
+#[test]
+fn quickshulkermore_protocol_channels_and_wire_roundtrip() {
+    use akai::modules::quick_shulker::protocol::{
+        ALL_QUICKSHULKER_CHANNELS, CHANNEL_CONTAINER_POLICY, CHANNEL_CONTAINER_POLICY_V3,
+        CHANNEL_OPEN_CONTAINER_SHULKER, CHANNEL_OPEN_INV, CHANNEL_OPEN_SHULKER,
+        decode_open_container_shulker, decode_open_shulker, encode_container_policy,
+        encode_container_policy_v3,
+    };
+
+    assert!(ALL_QUICKSHULKER_CHANNELS.contains(&CHANNEL_OPEN_SHULKER));
+    assert!(ALL_QUICKSHULKER_CHANNELS.contains(&CHANNEL_OPEN_CONTAINER_SHULKER));
+    assert!(ALL_QUICKSHULKER_CHANNELS.contains(&CHANNEL_CONTAINER_POLICY));
+    assert!(ALL_QUICKSHULKER_CHANNELS.contains(&CHANNEL_CONTAINER_POLICY_V3));
+    assert!(ALL_QUICKSHULKER_CHANNELS.contains(&CHANNEL_OPEN_INV));
+
+    assert_eq!(decode_open_shulker(&40i32.to_be_bytes()).unwrap(), 40);
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&3i32.to_be_bytes());
+    payload.extend_from_slice(&14i32.to_be_bytes());
+    assert_eq!(decode_open_container_shulker(&payload).unwrap(), (3, 14));
+    assert_eq!(encode_container_policy(false, false), vec![0, 0]);
+    assert_eq!(
+        encode_container_policy_v3(false, false, 0, 0),
+        vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    );
+}

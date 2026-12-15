@@ -43,6 +43,12 @@ pub fn validate_point_name_for_lang(
     if RESERVED_NAMES.iter().any(|r| r.eq_ignore_ascii_case(name)) {
         return Err(i18n::get_for(lang, "teleport.home.name_reserved"));
     }
+    if name
+        .chars()
+        .any(|c| c == ':' || c.is_whitespace() || c.is_control())
+    {
+        return Err(i18n::get_for(lang, "teleport.home.name_invalid_chars"));
+    }
     if restrict_names
         && !name
             .chars()
@@ -292,8 +298,8 @@ pub fn handle_home_command(
                     tp_to_home(host, db, cfg, engine, caller, &list[0].name);
                     return;
                 }
-                if list.iter().any(|h| h.name.eq_ignore_ascii_case("home")) {
-                    tp_to_home(host, db, cfg, engine, caller, "home");
+                if let Some(h) = list.iter().find(|h| h.name.eq_ignore_ascii_case("home")) {
+                    tp_to_home(host, db, cfg, engine, caller, &h.name);
                     return;
                 }
             }

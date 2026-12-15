@@ -49,10 +49,12 @@ impl TeleportEngine {
     }
 
     pub fn register_player(&self, uuid: u128, entity_id: i32) {
-        self.entity_to_uuid
+        let mut map = self
+            .entity_to_uuid
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(entity_id, uuid);
+            .unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, v| *v != uuid);
+        map.insert(entity_id, uuid);
     }
 
     pub fn on_player_logged_out(&self, uuid: u128) {
@@ -128,9 +130,6 @@ impl TeleportEngine {
         db: &Database,
         cfg: &AkaiConfig,
     ) {
-        if !cfg.teleport_common.enable_back || !cfg.teleport_common.back_on_death {
-            return;
-        }
         let maybe_uuid = self
             .entity_to_uuid
             .lock()
@@ -140,6 +139,17 @@ impl TeleportEngine {
         let Some(uuid) = maybe_uuid else {
             return;
         };
+        self.warmups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&uuid);
+        self.invuln_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&uuid);
+        if !cfg.teleport_common.enable_back || !cfg.teleport_common.back_on_death {
+            return;
+        }
         let Some(player) = host.player(uuid) else {
             return;
         };
@@ -148,10 +158,6 @@ impl TeleportEngine {
         {
             let _ = db.set_last_position(uuid, &pos);
         }
-        self.warmups
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&uuid);
     }
 
     pub fn request_teleport(
@@ -176,12 +182,19 @@ impl TeleportEngine {
 
         let target_world = match &target {
             TeleportTarget::Position(p) => Some(p.world.clone()),
-            TeleportTarget::Player(t_uuid) => host
-                .player(*t_uuid)
-                .and_then(|tp| tp.dimension(host).map(|d| d.to_string())),
+            TeleportTarget::Player(t_uuid) => {
+                let Some(tp) = host.player(*t_uuid) else {
+                    let _ = player.tell(
+                        host,
+                        text::error(prefix, &i18n::get_for_player(uuid, "teleport.engine.target_offline")),
+                    );
+                    return;
+                };
+                tp.dimension(host).map(|d| d.to_string())
+            }
         };
         if let Some(ref dst_world) = target_world
-            && dst_world != &current_pos.world
+            && !dst_world.eq_ignore_ascii_case(&current_pos.world)
             && !cfg.teleport_common.allow_cross_dimension
             && !permissions::has_perm(host, player, &BYPASS_CROSS_DIM)
         {
@@ -391,7 +404,9 @@ impl TeleportEngine {
             }
         };
 
-        let same_world = old_pos.as_ref().is_some_and(|p| p.world == dst.world);
+        let same_world = old_pos
+            .as_ref()
+            .is_some_and(|p| p.world.eq_ignore_ascii_case(&dst.world));
         if !same_world
             && !cfg.teleport_common.allow_cross_dimension
             && !permissions::has_perm(host, player, &BYPASS_CROSS_DIM)
@@ -421,8 +436,9 @@ impl TeleportEngine {
             return false;
         }
 
-        let _ = ent.reset_fall_distance(host);
-        self.register_player(uuid, ent.id() as i32);
+        let post_ent = host.player(uuid).map_or(ent, |p| p.entity());
+        let _ = post_ent.reset_fall_distance(host);
+        self.register_player(uuid, post_ent.id() as i32);
 
         if record_back
             && cfg.teleport_common.enable_back

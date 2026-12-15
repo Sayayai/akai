@@ -214,6 +214,10 @@ impl ExchangeEngine {
         self.sessions.remove(&uuid);
         self.modify_locks.retain(|_, holder| *holder != uuid);
         self.outgoing_downloads.retain(|(puuid, _), _| *puuid != uuid);
+        for entries in self.queued_by_hash.values_mut() {
+            entries.retain(|(q_uuid, _)| *q_uuid != uuid);
+        }
+        self.queued_by_hash.retain(|_, entries| !entries.is_empty());
 
         let mut abandoned_files = Vec::new();
         let ids: Vec<u128> = self
@@ -272,6 +276,14 @@ impl ExchangeEngine {
 
         if cfg.syncmatica.debug_packet_logging {
             log::debug!("[syncmatica] <- {name}: {}", pkt_type.identifier());
+        }
+
+        if !matches!(
+            pkt_type,
+            PacketType::RegisterVersion | PacketType::FeatureRequest | PacketType::Feature
+        ) && !self.sessions.get(&uuid).is_some_and(|s| s.confirmed)
+        {
+            return Ok(());
         }
 
         let mut r = WireReader::new(body);
@@ -338,11 +350,26 @@ impl ExchangeEngine {
                     .and_then(|s| s.features.clone())
                     .unwrap_or_else(FeatureSet::server_supported);
                 let mut placement = decode_metadata(&mut r, &fs, uuid, name)?;
+                let authed_identity = super::protocol::PlayerIdentity {
+                    uuid: format_uuid(uuid),
+                    name: name.to_string(),
+                };
+                placement.owner = authed_identity.clone();
+                placement.last_modified_by = authed_identity;
                 placement.created_at_ms = now_ms();
                 let placement_id = parse_uuid(&placement.id)
                     .ok_or_else(|| "invalid placement UUID".to_string())?;
                 let hash_uuid = parse_uuid(&placement.hash)
                     .ok_or_else(|| "invalid file hash UUID".to_string())?;
+
+                if self.storage.get(&placement.id).is_some()
+                    || self.incoming_uploads.contains_key(&placement_id)
+                {
+                    let mut w = WireWriter::with_capacity(16);
+                    w.write_uuid(placement_id);
+                    send_sync(sink, uuid, PacketType::CancelShare, &w.into_bytes());
+                    return Ok(());
+                }
 
                 if let Err(reason) = quota::check_can_register_placement(
                     cfg,
@@ -370,6 +397,25 @@ impl ExchangeEngine {
                 {
                     if let Ok(meta) = fs::metadata(&existing_path) {
                         placement.file_size_bytes = meta.len();
+                    }
+                    if let Err(reason) = quota::check_upload_bytes(
+                        cfg,
+                        &self.storage,
+                        uuid,
+                        placement.file_size_bytes,
+                        perms.bypass_quota,
+                    ) {
+                        let mut w = WireWriter::with_capacity(16);
+                        w.write_uuid(placement_id);
+                        send_sync(sink, uuid, PacketType::CancelShare, &w.into_bytes());
+                        self.send_message(
+                            sink,
+                            cfg,
+                            uuid,
+                            MessageType::Warning,
+                            reason.syncmatica_message_key(),
+                        );
+                        return Ok(());
                     }
                     self.storage.insert(placement.clone());
                     self.save_storage_logged();
@@ -417,8 +463,18 @@ impl ExchangeEngine {
             }
             PacketType::SendLitematic => {
                 let placement_id = r.read_uuid()?;
+                let Some(upload_owner) = self
+                    .incoming_uploads
+                    .get(&placement_id)
+                    .map(|u| u.uploader_uuid)
+                else {
+                    return Ok(());
+                };
+                if upload_owner != uuid {
+                    return Ok(());
+                }
                 let chunk_len = r.read_i32_be()?;
-                if chunk_len < 0 || (chunk_len as usize) > MAX_WIRE_CHUNK_LEN {
+                if chunk_len <= 0 || (chunk_len as usize) > MAX_WIRE_CHUNK_LEN {
                     self.abort_incoming_upload(
                         sink,
                         cfg,
@@ -432,9 +488,6 @@ impl ExchangeEngine {
                 let Some(upload) = self.incoming_uploads.get(&placement_id) else {
                     return Ok(());
                 };
-                if upload.uploader_uuid != uuid {
-                    return Ok(());
-                }
                 let new_total = upload.bytes_written.saturating_add(chunk.len() as u64);
                 let bypass_quota = upload.bypass_quota;
                 if let Err(reason) =
@@ -501,6 +554,29 @@ impl ExchangeEngine {
                     return Ok(());
                 }
 
+                let bypass_quota = upload.bypass_quota;
+                if let Err(reason) = quota::check_upload_bytes(
+                    cfg,
+                    &self.storage,
+                    uuid,
+                    upload.bytes_written,
+                    bypass_quota,
+                ) {
+                    let _ = fs::remove_file(&upload.temp_path);
+                    self.queued_by_hash.remove(&upload.placement.hash);
+                    let mut cancel = WireWriter::with_capacity(16);
+                    cancel.write_uuid(placement_id);
+                    send_sync(sink, uuid, PacketType::CancelShare, &cancel.into_bytes());
+                    self.send_message(
+                        sink,
+                        cfg,
+                        uuid,
+                        MessageType::Warning,
+                        reason.syncmatica_message_key(),
+                    );
+                    return Ok(());
+                }
+
                 if let Some(dest) = PlacementStorage::litematic_path(
                     &self.paths.syncmatics_dir,
                     &upload.placement.hash,
@@ -514,33 +590,6 @@ impl ExchangeEngine {
                     }
                 } else {
                     let _ = fs::remove_file(&upload.temp_path);
-                    return Ok(());
-                }
-
-                let bypass_quota = upload.bypass_quota;
-                if let Err(reason) = quota::check_upload_bytes(
-                    cfg,
-                    &self.storage,
-                    uuid,
-                    upload.bytes_written,
-                    bypass_quota,
-                ) {
-                    if let Some(dest) = PlacementStorage::litematic_path(
-                        &self.paths.syncmatics_dir,
-                        &upload.placement.hash,
-                    ) {
-                        let _ = fs::remove_file(dest);
-                    }
-                    let mut cancel = WireWriter::with_capacity(16);
-                    cancel.write_uuid(placement_id);
-                    send_sync(sink, uuid, PacketType::CancelShare, &cancel.into_bytes());
-                    self.send_message(
-                        sink,
-                        cfg,
-                        uuid,
-                        MessageType::Warning,
-                        reason.syncmatica_message_key(),
-                    );
                     return Ok(());
                 }
 
@@ -567,7 +616,12 @@ impl ExchangeEngine {
             PacketType::CancelLitematic | PacketType::CancelShare => {
                 let placement_id = r.read_uuid()?;
                 self.outgoing_downloads.remove(&(uuid, placement_id));
-                if let Some(upload) = self.incoming_uploads.remove(&placement_id) {
+                if self
+                    .incoming_uploads
+                    .get(&placement_id)
+                    .is_some_and(|u| u.uploader_uuid == uuid)
+                    && let Some(upload) = self.incoming_uploads.remove(&placement_id)
+                {
                     self.uploading_hashes.remove(&upload.placement.hash);
                     self.queued_by_hash.remove(&upload.placement.hash);
                     drop(upload.file);
@@ -666,11 +720,10 @@ impl ExchangeEngine {
                     }
                 }
             }
-            PacketType::ModifyFinish | PacketType::Modify => {
+            PacketType::ModifyFinish => {
                 let placement_id = r.read_uuid()?;
                 let id_str = format_uuid(placement_id);
-                let holder = self.modify_locks.get(&placement_id).copied();
-                if pkt_type == PacketType::ModifyFinish && holder.is_some_and(|h| h != uuid) {
+                if self.modify_locks.get(&placement_id).copied() != Some(uuid) {
                     return Ok(());
                 }
                 let fs = self
@@ -830,6 +883,12 @@ impl ExchangeEngine {
                 &fs,
                 &mut w,
             );
+            if fs.has(Feature::CoreEx)
+                && let Some(mod_uuid) = parse_uuid(&placement.last_modified_by.uuid)
+            {
+                w.write_uuid(mod_uuid);
+                let _ = w.write_utf(&placement.last_modified_by.name, 32_767);
+            }
             send_sync(sink, puuid, PacketType::Modify, &w.into_bytes());
         }
     }
@@ -1166,7 +1225,36 @@ mod tests {
             PlacementStorage::litematic_path(&sync_dir, &format_uuid(expected_hash_uuid)).unwrap();
         assert_eq!(fs::read(&stored_file).unwrap(), file_bytes);
 
-        // Second player downloads the `.litematic` via RequestDownload + ReceivedLitematic
+        // Second player completes handshake then downloads the `.litematic` via RequestDownload + ReceivedLitematic
+        engine.player_joined_with_sink(downloader, "Downloader".to_string(), &cfg, &mut sink);
+        let mut dl_ver = WireWriter::new();
+        dl_ver.write_utf("0.3.13", 32_767).unwrap();
+        engine
+            .handle_packet_with_sink(
+                downloader,
+                "Downloader",
+                PacketType::RegisterVersion,
+                &dl_ver.into_bytes(),
+                &cfg,
+                CallerPermissions::default(),
+                &mut sink,
+            )
+            .unwrap();
+        let mut dl_feat = WireWriter::new();
+        dl_feat.write_utf("CORE\nFEATURE\nCORE_EX", 32_767).unwrap();
+        engine
+            .handle_packet_with_sink(
+                downloader,
+                "Downloader",
+                PacketType::Feature,
+                &dl_feat.into_bytes(),
+                &cfg,
+                CallerPermissions::default(),
+                &mut sink,
+            )
+            .unwrap();
+        sink.packets.clear();
+
         let mut dl_req = WireWriter::new();
         dl_req.write_uuid(placement_id);
         engine
@@ -1199,6 +1287,136 @@ mod tests {
             )
             .unwrap();
         assert_eq!(sink.packets.pop().unwrap().1, PacketType::FinishedLitematic);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn syncmatica_blocks_owner_spoofing_duplicate_id_and_cross_player_cancel() {
+        let tmp = std::env::temp_dir().join(format!(
+            "akai_syncmatica_sec_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let sync_dir = tmp.join("syncmatics");
+        let placements_path = tmp.join("placements.json");
+
+        let mut engine = ExchangeEngine::default();
+        engine.on_server_started(sync_dir, placements_path).unwrap();
+        let cfg = AkaiConfig::default();
+        let mut sink = CaptureSink::default();
+
+        let alice = 0xaaaa_0001u128;
+        let mallory = 0xbbbb_0002u128;
+        for (uid, name) in [(alice, "Alice"), (mallory, "Mallory")] {
+            engine.player_joined_with_sink(uid, name.to_string(), &cfg, &mut sink);
+            let mut vw = WireWriter::new();
+            vw.write_utf("0.3.13", 32_767).unwrap();
+            engine
+                .handle_packet_with_sink(
+                    uid,
+                    name,
+                    PacketType::RegisterVersion,
+                    &vw.into_bytes(),
+                    &cfg,
+                    CallerPermissions::default(),
+                    &mut sink,
+                )
+                .unwrap();
+            let mut fw = WireWriter::new();
+            fw.write_utf(&FeatureSet::server_supported().to_wire_string(), 32_767).unwrap();
+            engine
+                .handle_packet_with_sink(
+                    uid,
+                    name,
+                    PacketType::Feature,
+                    &fw.into_bytes(),
+                    &cfg,
+                    CallerPermissions::default(),
+                    &mut sink,
+                )
+                .unwrap();
+        }
+        sink.packets.clear();
+
+        let upload_perms = CallerPermissions {
+            can_upload: true,
+            ..CallerPermissions::default()
+        };
+        let pid = 0x9999_8888_7777_6666_5555_4444_3333_2222u128;
+        let hash = 0x1234_5678_9abc_def0_1234_5678_9abc_def0u128;
+        let spoofed = ServerPlacement {
+            id: format_uuid(pid),
+            file_name: "spoof".to_string(),
+            display_name: "Spoof".to_string(),
+            hash: format_uuid(hash),
+            owner: super::super::protocol::PlayerIdentity {
+                uuid: format_uuid(mallory),
+                name: "Mallory".to_string(),
+            },
+            last_modified_by: super::super::protocol::PlayerIdentity {
+                uuid: format_uuid(mallory),
+                name: "Mallory".to_string(),
+            },
+            litematic_version: Some(7),
+            data_version: Some(4189),
+            origin: super::super::protocol::BlockPosition::default(),
+            rotation: super::super::protocol::Rotation::None,
+            mirror: super::super::protocol::Mirror::None,
+            sub_region_data: Vec::new(),
+            file_size_bytes: 0,
+            created_at_ms: 0,
+        };
+        let mut mw = WireWriter::new();
+        encode_metadata(&spoofed, &FeatureSet::server_supported(), &mut mw).unwrap();
+        let meta_body = mw.into_bytes();
+
+        // Alice registers with spoofed owner=Mallory -> server must overwrite owner to Alice.
+        engine
+            .handle_packet_with_sink(
+                alice,
+                "Alice",
+                PacketType::RegisterMetadata,
+                &meta_body,
+                &cfg,
+                upload_perms,
+                &mut sink,
+            )
+            .unwrap();
+        let upload = engine.incoming_uploads.get(&pid).expect("upload active");
+        assert_eq!(upload.placement.owner.uuid, format_uuid(alice));
+        assert_eq!(upload.placement.owner.name, "Alice");
+
+        // Mallory trying to cancel Alice's in-flight upload must be ignored.
+        let mut cw = WireWriter::new();
+        cw.write_uuid(pid);
+        engine
+            .handle_packet_with_sink(
+                mallory,
+                "Mallory",
+                PacketType::CancelLitematic,
+                &cw.into_bytes(),
+                &cfg,
+                CallerPermissions::default(),
+                &mut sink,
+            )
+            .unwrap();
+        assert!(engine.incoming_uploads.contains_key(&pid));
+
+        // Duplicate placement_id from Mallory must be rejected with CancelShare.
+        sink.packets.clear();
+        engine
+            .handle_packet_with_sink(
+                mallory,
+                "Mallory",
+                PacketType::RegisterMetadata,
+                &meta_body,
+                &cfg,
+                upload_perms,
+                &mut sink,
+            )
+            .unwrap();
+        assert_eq!(sink.packets.pop().unwrap().1, PacketType::CancelShare);
 
         let _ = fs::remove_dir_all(&tmp);
     }

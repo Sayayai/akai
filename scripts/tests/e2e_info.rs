@@ -27,7 +27,7 @@ fn tab_hud_carpet_layout_multiplayer_scaling_and_colors() {
     let footer = build_tab_footer(&cfg, 20.0, 24.7, Some(&caps), 11, "zh_cn");
     assert_eq!(
         footer.plain(),
-        "TPS: 20.0 MSPT: 24.7\n1402/796,398/113,103/170,18/56,41/56,44/56,40/227,-/-11"
+        "TPS: 20.0 MSPT: 24.7\n1402/796,398/113,103/170,18/56,41/56,44/56,40/227"
     );
 
     // Health & heatmap color thresholds

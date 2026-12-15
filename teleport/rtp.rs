@@ -2,6 +2,7 @@ use crate::util::i18n;
 use std::collections::HashMap;
 use std::f64::consts::TAU;
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use mod_api::{
     BlockFace, ChunkRequestTicket, ChunkTicketState, Heightmap, Host, LevelRef, PlayerRef,
@@ -17,6 +18,7 @@ use crate::util::text;
 use super::engine::{TeleportEngine, TeleportTarget, is_cooldown_bypassed};
 
 const BORDER_SAFE_MARGIN: f64 = 16.0;
+const CHUNK_TICKET_TIMEOUT: Duration = Duration::from_secs(15);
 const CHUNK_INSET_OFFSETS: [(i32, i32); 5] = [(8, 8), (2, 2), (2, 13), (13, 2), (13, 13)];
 
 #[derive(Debug)]
@@ -27,6 +29,7 @@ struct PendingRtpJob {
     candidates: Vec<[i32; 2]>,
     next_idx: usize,
     active_ticket: Option<(ChunkRequestTicket, [i32; 2])>,
+    ticket_requested_at: Instant,
 }
 
 pub struct RtpManager {
@@ -90,7 +93,7 @@ impl RtpManager {
         cfg: &AkaiConfig,
         caller: PlayerRef,
         target_world_arg: Option<&str>,
-        target_player_arg: Option<PlayerRef>,
+        target_player_name: Option<&str>,
     ) {
         let prefix = &cfg.general.message_prefix;
         let caller_uuid = caller.uuid();
@@ -103,16 +106,36 @@ impl RtpManager {
             return;
         }
 
-        let target = match target_player_arg {
-            Some(tp) if tp.uuid() != caller_uuid => {
-                if !permissions::has_perm(host, caller, &RTP_OTHER) {
+        let target = match target_player_name {
+            Some(name) => {
+                let Some(tp) = host.players().player_by_name(name) else {
+                    let _ = caller.tell(
+                        host,
+                        text::error(
+                            prefix,
+                            i18n::fmt_for_player(caller_uuid, "teleport.tpa.player_offline", &[("name", name)]),
+                        ),
+                    );
+                    return;
+                };
+                if tp.uuid() != caller_uuid && !permissions::has_perm(host, caller, &RTP_OTHER) {
                     let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(caller_uuid, "teleport.rtp.no_others_permission")));
                     return;
                 }
                 tp
             }
-            _ => caller,
+            None => caller,
         };
+
+        if self
+            .jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&target.uuid())
+        {
+            let _ = caller.tell(host, text::warn(prefix, &i18n::get_for_player(caller_uuid, "teleport.rtp.searching")));
+            return;
+        }
 
         let Some(current_dim) = target.dimension(host).map(|d| d.to_string()) else {
             let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(caller_uuid, "common.dimension_unavailable")));
@@ -204,6 +227,7 @@ impl RtpManager {
             candidates,
             next_idx: 1,
             active_ticket: first_ticket,
+            ticket_requested_at: Instant::now(),
         };
         self.jobs
             .lock()
@@ -262,11 +286,16 @@ impl RtpManager {
 
             match ticket.state(host) {
                 Some(ChunkTicketState::Pending) => {
-                    job.active_ticket = Some((ticket, cpos));
-                    self.jobs
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(uuid, job);
+                    if job.ticket_requested_at.elapsed() >= CHUNK_TICKET_TIMEOUT {
+                        let _ = ticket.release(host);
+                        self.advance_or_fail(host, cfg, level, controller, job);
+                    } else {
+                        job.active_ticket = Some((ticket, cpos));
+                        self.jobs
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(uuid, job);
+                    }
                 }
                 Some(ChunkTicketState::Ready) => {
                     let found = evaluate_chunk_for_safe_spot(host, level, &job.world, cpos, &cfg.rtp);
@@ -321,6 +350,7 @@ impl RtpManager {
             if let Some(ticket) = level.request_chunk(host, next_chunk, controller, true) {
                 let target_uuid = job.target_player;
                 job.active_ticket = Some((ticket, next_chunk));
+                job.ticket_requested_at = Instant::now();
                 self.jobs
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -429,12 +459,24 @@ fn evaluate_chunk_for_safe_spot(
         return None;
     }
 
+    let border = level
+        .world_border(host)
+        .unwrap_or([-29_999_984.0, -29_999_984.0, 29_999_984.0, 29_999_984.0]);
     let hmap = chunk.heightmap(host, Heightmap::MotionBlockingNoLeaves);
     let is_nether = world.eq_ignore_ascii_case("minecraft:the_nether");
 
     for (ox, oz) in CHUNK_INSET_OFFSETS {
         let wx = chunk_pos[0] * 16 + ox;
         let wz = chunk_pos[1] * 16 + oz;
+        let fx = f64::from(wx) + 0.5;
+        let fz = f64::from(wz) + 0.5;
+        if fx <= border[0] + 1.0
+            || fx >= border[2] - 1.0
+            || fz <= border[1] + 1.0
+            || fz >= border[3] - 1.0
+        {
+            continue;
+        }
 
         if is_nether {
             // Strictly search below the y=128 bedrock roof in the Nether (`32..=122`).
@@ -506,16 +548,17 @@ fn is_column_safe(
     if level.fluid_height(host, floor_pos).unwrap_or(1.0) > 0.0 {
         return false;
     }
-    if let Some(floor_blk) = level.block(host, floor_pos) {
-        let bid = floor_blk.id(host);
-        if bid.ends_with("_leaves")
-            || cfg
-                .blacklisted_blocks
-                .iter()
-                .any(|b| b.eq_ignore_ascii_case(&bid))
-        {
-            return false;
-        }
+    let Some(floor_blk) = level.block(host, floor_pos) else {
+        return false;
+    };
+    let bid = floor_blk.id(host);
+    if bid.ends_with("_leaves")
+        || cfg
+            .blacklisted_blocks
+            .iter()
+            .any(|b| b.eq_ignore_ascii_case(&bid))
+    {
+        return false;
     }
 
     // Two blocks of headroom at feet and head: no fluids, no collisions, no blacklisted blocks.

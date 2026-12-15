@@ -20,15 +20,18 @@ pub struct DimensionMobCaps {
 /// Reads effective `(tps, mspt)` from the Horizon server host.
 pub fn read_tps_mspt(host: &dyn ServerHost) -> (f64, f64) {
     let (tick_rate_raw, mspt_raw) = host.tick_stats();
-    let target_rate = if tick_rate_raw.is_finite() && tick_rate_raw > 0.0 {
-        f64::from(tick_rate_raw)
-    } else {
-        20.0
-    };
     let mspt = if mspt_raw.is_finite() && mspt_raw >= 0.0 {
         mspt_raw
     } else {
         0.0
+    };
+    if tick_rate_raw.is_finite() && tick_rate_raw == 0.0 {
+        return (0.0, mspt);
+    }
+    let target_rate = if tick_rate_raw.is_finite() && tick_rate_raw > 0.0 {
+        f64::from(tick_rate_raw)
+    } else {
+        20.0
     };
     let tps = if mspt > 0.0 {
         (1000.0 / mspt).min(target_rate)
@@ -52,26 +55,29 @@ pub fn compute_dimension_mobcaps(host: &dyn ServerHost) -> HashMap<String, Dimen
             continue;
         }
 
-        let mut seen_chunks = HashSet::new();
+        let mut visited_chunks = HashSet::new();
+        let mut spawnable_chunks = 0i32;
         for p in &players {
+            if p.is_spectator(host).unwrap_or(false) {
+                continue;
+            }
             if let Some(pos) = p.entity().position(host) {
                 let cx0 = (pos[0].floor() as i32).div_euclid(16);
                 let cz0 = (pos[2].floor() as i32).div_euclid(16);
                 for dx in -8..=8 {
                     for dz in -8..=8 {
                         let key = (cx0 + dx, cz0 + dz);
-                        if !seen_chunks.contains(&key)
+                        if visited_chunks.insert(key)
                             && level
                                 .can_spawn_entities_in_chunk(host, [key.0, key.1])
                                 .unwrap_or(false)
                         {
-                            seen_chunks.insert(key);
+                            spawnable_chunks += 1;
                         }
                     }
                 }
             }
         }
-        let spawnable_chunks = seen_chunks.len() as i32;
         let limits = level.spawn_limits(host).unwrap_or(SpawnLimits::VANILLA);
         let mut counts = [0i32; 8];
         if let Some(entities) = level.all_entities(host) {
@@ -157,7 +163,10 @@ pub fn mspt_color(mspt: f64) -> &'static str {
 }
 
 pub fn mobcap_current_color(current: i32, cap: i32) -> &'static str {
-    if cap <= 0 {
+    if cap == 0 {
+        return if current > 0 { "light_purple" } else { "green" };
+    }
+    if cap < 0 {
         return "green";
     }
     if current >= cap {
@@ -219,25 +228,17 @@ pub fn build_tab_footer(
         let default_caps = build_mobcaps(&[0; 8], 289, &SpawnLimits::VANILLA);
         let caps = mobcaps.unwrap_or(&default_caps);
         let mut line = Text::literal("");
-        for (idx, slot) in caps.slots.iter().enumerate() {
+        for (idx, slot) in caps.slots.iter().take(7).enumerate() {
             if idx > 0 {
                 line = line.append(text::colored(",", "gray"));
             }
-            if idx == 7 {
-                // Misc category displays `-/<neg_chunk_scale>` just like Carpet Mod.
-                line = line
-                    .append(text::colored("-", "dark_purple"))
-                    .append(text::colored("/", "gray"))
-                    .append(text::colored(slot.cap.to_string(), mobcap_category_color(idx)));
-            } else {
-                line = line
-                    .append(text::colored(
-                        slot.current.to_string(),
-                        mobcap_current_color(slot.current, slot.cap),
-                    ))
-                    .append(text::colored("/", "gray"))
-                    .append(text::colored(slot.cap.to_string(), mobcap_category_color(idx)));
-            }
+            line = line
+                .append(text::colored(
+                    slot.current.to_string(),
+                    mobcap_current_color(slot.current, slot.cap),
+                ))
+                .append(text::colored("/", "gray"))
+                .append(text::colored(slot.cap.to_string(), mobcap_category_color(idx)));
         }
         lines.push(line);
     }
@@ -284,7 +285,7 @@ mod tests {
         let plain = footer.plain();
         assert_eq!(
             plain,
-            "TPS: 20.0 MSPT: 24.7\n1402/796,398/113,103/170,18/56,41/56,44/56,40/227,-/-11"
+            "TPS: 20.0 MSPT: 24.7\n1402/796,398/113,103/170,18/56,41/56,44/56,40/227"
         );
     }
 
@@ -308,5 +309,11 @@ mod tests {
         let en = build_tab_footer(&cfg, 19.9, 10.2, None, 3, "en_us").plain();
         assert!(zh.contains("在线玩家: 3"));
         assert!(en.contains("Online: 3"));
+    }
+
+    #[test]
+    fn mobcap_zero_cap_color_highlights_nonzero_entities() {
+        assert_eq!(mobcap_current_color(1, 0), "light_purple");
+        assert_eq!(mobcap_current_color(0, 0), "green");
     }
 }

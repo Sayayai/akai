@@ -77,6 +77,9 @@ impl<'a> WireReader<'a> {
         let mut shift = 0u32;
         loop {
             let byte = self.read_u8()?;
+            if shift == 28 && (byte & 0xF0) != 0 {
+                return Err("VarInt too big (> 32 bits)".to_string());
+            }
             value |= u32::from(byte & 0x7F) << shift;
             if (byte & 0x80) == 0 {
                 return Ok(value as i32);
@@ -303,5 +306,11 @@ mod tests {
         assert_eq!(r.read_uuid().unwrap(), id);
         assert_eq!(r.read_identifier().unwrap(), "syncmatica:request_download");
         assert_eq!(r.remaining(), 0);
+    }
+
+    #[test]
+    fn varint_rejects_fifth_byte_overflow() {
+        let mut bad = WireReader::new(&[0x80, 0x80, 0x80, 0x80, 0x10]);
+        assert!(bad.read_varint().is_err());
     }
 }

@@ -11,7 +11,7 @@ use crate::util::nbt::{
 };
 use crate::util::wire::{WireReader, WireWriter};
 
-use super::entities::{sanitize_other_player_nbt, send_block_entity_nbt, send_entity_nbt};
+use super::entities::{send_block_entity_nbt, send_entity_nbt};
 use super::packet_splitter::PacketSplitter;
 
 pub const CHANNEL_LITEMATICS: &str = "servux:litematics";
@@ -85,7 +85,7 @@ impl LitematicsProvider {
                 set_str(&mut meta, "name", "litematic_data");
                 set_str(&mut meta, "id", CHANNEL_LITEMATICS);
                 set_i32(&mut meta, "version", PROTOCOL_VERSION);
-                set_str(&mut meta, "servux", "Akai-0.1.0");
+                set_str(&mut meta, "servux", super::SERVUX_MOD_STRING);
                 meta.insert("fixRailRotations".into(), Tag::Byte(1));
                 meta.insert("fixStairMirror".into(), Tag::Byte(1));
 
@@ -99,7 +99,6 @@ impl LitematicsProvider {
                 );
             }
             C2S_UNREGISTER_REPLY => {
-                let _ = decode_servux_data_nbt(&mut reader);
                 self.on_player_logged_out(uuid);
             }
             C2S_BLOCK_ENTITY_REQUEST => {
@@ -128,21 +127,27 @@ impl LitematicsProvider {
             }
             C2S_BULK_ENTITY_NBT_REQUEST => {
                 let chunk_pos = reader.read_chunk_pos()?;
-                let _req = decode_servux_data_nbt(&mut reader)?;
-                self.handle_bulk_entity_request(host, player, chunk_pos, splitter)?;
+                let req = decode_servux_data_nbt(&mut reader)?;
+                let y_range = get_i32(&req, "minY").zip(get_i32(&req, "maxY"));
+                self.handle_bulk_entity_request(host, player, chunk_pos, y_range, splitter)?;
             }
             C2S_NBT_RESPONSE_DATA => {
+                if !cfg.servux.litematics_paste_enabled
+                    || !permissions::has_perm(host, player, &SERVUX_LITEMATICS_PASTE)
+                {
+                    return Ok(());
+                }
                 if let Some(compound) = splitter.receive_compound_chunk(
                     uuid,
                     CHANNEL_LITEMATICS,
                     reader.read_rest(),
                 )? {
-                    self.handle_task_compound(host, player, &compound, cfg)?;
+                    self.handle_task_compound(host, player, &compound, cfg, splitter)?;
                 }
             }
             C2S_TASK_REQUEST => {
                 let task_nbt = decode_servux_data_nbt(&mut reader)?;
-                self.handle_task_compound(host, player, &task_nbt, cfg)?;
+                self.handle_task_compound(host, player, &task_nbt, cfg, splitter)?;
             }
             C2S_TASK_CANCEL => {
                 let _ = decode_servux_data_nbt(&mut reader);
@@ -157,11 +162,20 @@ impl LitematicsProvider {
         host: &mut dyn ServerHost,
         player: PlayerRef,
         chunk_pos: [i32; 2],
+        y_range: Option<(i32, i32)>,
         splitter: &PacketSplitter,
     ) -> Result<(), String> {
         let Some(level) = player.level(host) else {
             return Ok(());
         };
+        if let Some(p_pos) = player.entity().position(host) {
+            let p_cx = (p_pos[0].floor() as i32).div_euclid(16);
+            let p_cz = (p_pos[2].floor() as i32).div_euclid(16);
+            let max_chunks = host.server_view_distance().unwrap_or(10).clamp(2, 32) + 2;
+            if (chunk_pos[0] - p_cx).abs() > max_chunks || (chunk_pos[1] - p_cz).abs() > max_chunks {
+                return Ok(());
+            }
+        }
         let Some(cref) = level.chunk_ref(host, chunk_pos) else {
             return Ok(());
         };
@@ -169,8 +183,18 @@ impl LitematicsProvider {
             return Ok(());
         }
 
-        let (min_y, height) = level.height(host).unwrap_or((-64, 384));
-        let max_y = min_y + height - 1;
+        let (world_min_y, height) = level.height(host).unwrap_or((-64, 384));
+        let world_max_y = world_min_y + height - 1;
+        let (min_y, max_y) = match y_range {
+            Some((lo, hi)) => {
+                let (a, b) = (lo.min(hi), lo.max(hi));
+                (
+                    a.clamp(world_min_y, world_max_y),
+                    b.clamp(world_min_y, world_max_y),
+                )
+            }
+            None => (world_min_y, world_max_y),
+        };
         let min_x = chunk_pos[0] * 16;
         let min_z = chunk_pos[1] * 16;
 
@@ -195,32 +219,13 @@ impl LitematicsProvider {
             [f64::from(min_x), f64::from(min_y), f64::from(min_z)],
             [f64::from(min_x + 16), f64::from(max_y + 1), f64::from(min_z + 16)],
         ) {
-            let allow_inv =
-                permissions::has_perm(host, player, &crate::permissions::SERVUX_ENTITIES_PLAYER_INV);
-            let allow_ec = permissions::has_perm(
-                host,
-                player,
-                &crate::permissions::SERVUX_ENTITIES_PLAYER_ENDER,
-            );
             for ent in entities {
                 let eid = ent.id() as i32;
                 let Some(kind_key) = ent.kind(host) else {
                     continue;
                 };
                 let kind_id = kind_key.id(host);
-                if kind_id == "minecraft:player" && eid != player.entity().id() as i32 {
-                    if let Some(mut nbt) = ent.nbt(host) {
-                        sanitize_other_player_nbt(&mut nbt, allow_inv, allow_ec);
-                        set_str(&mut nbt, "id", &kind_id);
-                        relativize_entity_pos(
-                            &mut nbt,
-                            f64::from(min_x),
-                            f64::from(min_y),
-                            f64::from(min_z),
-                            eid,
-                        );
-                        entity_list.push(Tag::Compound(nbt));
-                    }
+                if kind_id == "minecraft:player" {
                     continue;
                 }
                 if let Some(mut nbt) = ent.nbt(host) {
@@ -259,13 +264,14 @@ impl LitematicsProvider {
         player: PlayerRef,
         task_nbt: &Compound,
         cfg: &AkaiConfig,
+        splitter: &PacketSplitter,
     ) -> Result<(), String> {
         let task_name = get_str(task_nbt, "Task").unwrap_or_default();
         if task_name == "BulkEntityRequest"
             && let (Some(cx), Some(cz)) = (get_i32(task_nbt, "chunkX"), get_i32(task_nbt, "chunkZ"))
         {
-            let splitter = PacketSplitter::new();
-            return self.handle_bulk_entity_request(host, player, [cx, cz], &splitter);
+            let y_range = get_i32(task_nbt, "minY").zip(get_i32(task_nbt, "maxY"));
+            return self.handle_bulk_entity_request(host, player, [cx, cz], y_range, splitter);
         }
 
         if !cfg.servux.litematics_paste_enabled
@@ -273,7 +279,10 @@ impl LitematicsProvider {
         {
             return self.send_task_response(host, player, &task_name, false, "Paste permission denied");
         }
-        if player.is_spectator(host).unwrap_or(true) || !player.may_build(host).unwrap_or(false) {
+        if !player.is_creative(host).unwrap_or(false)
+            || player.is_spectator(host).unwrap_or(true)
+            || !player.may_build(host).unwrap_or(false)
+        {
             return self.send_task_response(host, player, &task_name, false, "Player cannot build");
         }
 
@@ -327,14 +336,32 @@ impl LitematicsProvider {
                         .or_else(|| get_str(task_nbt, "Block"))
                         .unwrap_or_else(|| "minecraft:air".to_string());
                     if let Some(state) = host.block_state_id(&block_str) {
+                        let (world_min_y, world_h) = level.height(host).unwrap_or((-64, 384));
+                        let world_max_y = world_min_y + world_h - 1;
                         let (minx, maxx) = (x1.min(x2), x1.max(x2));
-                        let (miny, maxy) = (y1.min(y2), y1.max(y2));
+                        let (miny, maxy) = (
+                            y1.min(y2).clamp(world_min_y, world_max_y),
+                            y1.max(y2).clamp(world_min_y, world_max_y),
+                        );
                         let (minz, maxz) = (z1.min(z2), z1.max(z2));
-                        for x in minx..=maxx {
+                        let dx = i128::from(maxx) - i128::from(minx) + 1;
+                        let dy = i128::from(maxy) - i128::from(miny) + 1;
+                        let dz = i128::from(maxz) - i128::from(minz) + 1;
+                        let volume = dx.saturating_mul(dy).saturating_mul(dz);
+                        if volume > MAX_PASTE_BLOCKS_PER_PACKET as i128 {
+                            return self.send_task_response(
+                                host,
+                                player,
+                                &task_name,
+                                false,
+                                "Fill volume exceeds per-packet limit",
+                            );
+                        }
+                        'outer: for x in minx..=maxx {
                             for y in miny..=maxy {
                                 for z in minz..=maxz {
                                     if applied >= MAX_PASTE_BLOCKS_PER_PACKET {
-                                        break;
+                                        break 'outer;
                                     }
                                     if level.is_loaded(host, [x, y, z])
                                         && level.set_block(host, [x, y, z], state, flags).is_ok()
@@ -367,14 +394,32 @@ impl LitematicsProvider {
                     )
                     && let Some(air) = host.block_state_id("minecraft:air")
                 {
+                    let (world_min_y, world_h) = level.height(host).unwrap_or((-64, 384));
+                    let world_max_y = world_min_y + world_h - 1;
                     let (minx, maxx) = (x1.min(x2), x1.max(x2));
-                    let (miny, maxy) = (y1.min(y2), y1.max(y2));
+                    let (miny, maxy) = (
+                        y1.min(y2).clamp(world_min_y, world_max_y),
+                        y1.max(y2).clamp(world_min_y, world_max_y),
+                    );
                     let (minz, maxz) = (z1.min(z2), z1.max(z2));
-                    for x in minx..=maxx {
+                    let dx = i128::from(maxx) - i128::from(minx) + 1;
+                    let dy = i128::from(maxy) - i128::from(miny) + 1;
+                    let dz = i128::from(maxz) - i128::from(minz) + 1;
+                    let volume = dx.saturating_mul(dy).saturating_mul(dz);
+                    if volume > MAX_PASTE_BLOCKS_PER_PACKET as i128 {
+                        return self.send_task_response(
+                            host,
+                            player,
+                            &task_name,
+                            false,
+                            "Delete volume exceeds per-packet limit",
+                        );
+                    }
+                    'outer: for x in minx..=maxx {
                         for y in miny..=maxy {
                             for z in minz..=maxz {
                                 if applied >= MAX_PASTE_BLOCKS_PER_PACKET {
-                                    break;
+                                    break 'outer;
                                 }
                                 if level.is_loaded(host, [x, y, z])
                                     && level.set_block(host, [x, y, z], air, flags).is_ok()

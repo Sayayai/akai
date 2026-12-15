@@ -98,7 +98,8 @@ impl PacketSplitter {
             let mut w = WireWriter::with_capacity(chunk_len + 16);
             w.write_varint(data_packet_type);
             if offset == 0 {
-                w.write_varint(len as i32);
+                let total_i32 = i32::try_from(len).unwrap_or(i32::MAX);
+                w.write_varint(total_i32);
             }
             w.write_bytes(&full_payload[offset..offset + chunk_len]);
             out.push(w.into_bytes());
@@ -135,6 +136,12 @@ impl PacketSplitter {
         channel: &'static str,
         chunk_bytes: &[u8],
     ) -> Result<Option<Vec<u8>>, String> {
+        if chunk_bytes.len() > MAX_TOTAL_PER_PACKET_C2S + 64 {
+            return Err(format!(
+                "C2S split chunk too large: {} bytes",
+                chunk_bytes.len()
+            ));
+        }
         let now = Instant::now();
         let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
 
@@ -142,15 +149,20 @@ impl PacketSplitter {
             if now.duration_since(session.last_received) > STALE_TIMEOUT {
                 guard.remove(&(uuid, channel));
             } else {
+                if chunk_bytes.is_empty() {
+                    guard.remove(&(uuid, channel));
+                    return Err("received empty C2S continuation chunk".to_string());
+                }
                 session.last_received = now;
-                if session.buf.len() + chunk_bytes.len() > DEFAULT_MAX_RECEIVE_SIZE_C2S {
+                if session.buf.len().saturating_add(chunk_bytes.len()) > DEFAULT_MAX_RECEIVE_SIZE_C2S {
                     guard.remove(&(uuid, channel));
                     return Err("C2S split buffer exceeded 16 MiB".to_string());
                 }
                 session.buf.extend_from_slice(chunk_bytes);
                 if session.buf.len() >= session.expected_size {
-                    let mut completed = guard.remove(&(uuid, channel)).unwrap().buf;
-                    completed.truncate(completed.len().min(DEFAULT_MAX_RECEIVE_SIZE_C2S));
+                    let completed_session = guard.remove(&(uuid, channel)).unwrap();
+                    let mut completed = completed_session.buf;
+                    completed.truncate(completed_session.expected_size);
                     return Ok(Some(completed));
                 }
                 return Ok(None);

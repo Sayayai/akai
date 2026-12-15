@@ -21,6 +21,10 @@ use packet_splitter::PacketSplitter;
 use structures::{CHANNEL_STRUCTURES, StructuresProvider};
 use tweaks::{CHANNEL_TWEAKS, TweaksProvider};
 
+/// Servux handshake version string matching upstream `servux-fabric-<mc>-<ver>` prefix
+/// required by Tweakeroo / MiniHUD / Litematica 26.3 (`!servux.startsWith("servux-fabric-")`).
+pub const SERVUX_MOD_STRING: &str = "servux-fabric-26.3-0.13.0-akai";
+
 pub const ALL_SERVUX_CHANNELS: &[&str] = &[
     CHANNEL_STRUCTURES,
     CHANNEL_ENTITIES,
@@ -73,10 +77,10 @@ impl ServuxModule {
     }
 
     pub fn on_tick_end(&self, host: &mut dyn ServerHost, cfg: &AkaiConfig) {
+        self.splitter.evict_stale();
         if !cfg.servux.enabled {
             return;
         }
-        self.splitter.evict_stale();
         self.structures.on_tick_end(host, cfg, &self.splitter);
         self.hud.on_tick_end(host, cfg, &self.splitter);
     }

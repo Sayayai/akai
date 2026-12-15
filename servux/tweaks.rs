@@ -5,9 +5,7 @@ use mod_api::{Compound, PayloadBytes, PayloadId, PlayerRef, ServerHost, Tag};
 
 use crate::config::AkaiConfig;
 use crate::permissions::{self, SERVUX_TWEAKS};
-use crate::util::nbt::{
-    decode_servux_data_nbt, decode_vanilla_net_nbt, encode_vanilla_net_nbt, set_i32, set_str,
-};
+use crate::util::nbt::{decode_vanilla_net_nbt, encode_vanilla_net_nbt, set_i32, set_str};
 use crate::util::wire::{WireReader, WireWriter};
 
 use super::entities::{send_block_entity_nbt, send_entity_nbt};
@@ -78,15 +76,13 @@ impl TweaksProvider {
                 set_str(&mut meta, "name", "tweaks_data");
                 set_str(&mut meta, "id", CHANNEL_TWEAKS);
                 set_i32(&mut meta, "version", PROTOCOL_VERSION);
-                set_str(&mut meta, "servux", "Akai-0.1.0");
-                meta.insert(
-                    "stackableShulkers".into(),
-                    Tag::Byte(i8::from(cfg.servux.tweaks_stackable_shulkers)),
-                );
+                set_str(&mut meta, "servux", super::SERVUX_MOD_STRING);
+                // Match upstream TweaksDataProvider: only include stackingShulkers keys when enabled.
                 if cfg.servux.tweaks_stackable_shulkers {
+                    meta.insert("stackingShulkers".into(), Tag::Byte(1));
                     set_i32(
                         &mut meta,
-                        "stackableShulkersMax",
+                        "stackingShulkersMax",
                         cfg.servux.tweaks_stackable_shulkers_max,
                     );
                 }
@@ -101,7 +97,6 @@ impl TweaksProvider {
                 );
             }
             C2S_UNREGISTER_REPLY => {
-                let _ = decode_servux_data_nbt(&mut reader);
                 self.on_player_logged_out(uuid);
             }
             C2S_BLOCK_ENTITY_REQUEST => {
@@ -127,10 +122,6 @@ impl TweaksProvider {
                     S2C_NBT_RESPONSE_DATA,
                     splitter,
                 )?;
-            }
-            C2S_NBT_RESPONSE_DATA => {
-                let _ =
-                    splitter.receive_compound_chunk(uuid, CHANNEL_TWEAKS, reader.read_rest())?;
             }
             _ => {}
         }

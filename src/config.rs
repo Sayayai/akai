@@ -495,6 +495,15 @@ impl ConfigManager {
         }
     }
 
+    pub fn with_path(path: PathBuf, cfg: AkaiConfig) -> Self {
+        let sanitized = cfg.sanitized();
+        crate::util::i18n::reload_overrides(&path);
+        Self {
+            path,
+            current: RwLock::new(sanitized),
+        }
+    }
+
     pub fn reload(&self) -> Result<AkaiConfig, String> {
         if self.path.as_os_str().is_empty() {
             return Ok(self.snapshot());
@@ -556,11 +565,31 @@ impl AkaiConfig {
         {
             self.teleport_common.move_cancel_distance = 0.2;
         }
+        if self.general.database_path.trim().is_empty() {
+            self.general.database_path = "data.db".to_string();
+        }
+        if self.syncmatica.storage_dir.trim().is_empty() {
+            self.syncmatica.storage_dir = "syncmatics".to_string();
+        }
+        if self.quick_villager.inventory_full_action.eq_ignore_ascii_case("drop") {
+            self.quick_villager.inventory_full_action = "drop".to_string();
+        } else {
+            self.quick_villager.inventory_full_action = "deny".to_string();
+        }
+        self.rtp.min_radius = self.rtp.min_radius.min(29_999_900);
         if self.rtp.max_radius <= self.rtp.min_radius {
             self.rtp.max_radius = self.rtp.min_radius.saturating_add(100);
         }
         if self.rtp.max_attempts == 0 {
             self.rtp.max_attempts = 16;
+        } else {
+            self.rtp.max_attempts = self.rtp.max_attempts.min(64);
+        }
+        if !self.rtp.normal_mean.is_finite() || !(0.0..=1.0).contains(&self.rtp.normal_mean) {
+            self.rtp.normal_mean = 0.5;
+        }
+        if !self.rtp.normal_std_dev.is_finite() || self.rtp.normal_std_dev <= 0.0 {
+            self.rtp.normal_std_dev = 0.2;
         }
         if self.info.update_interval_ticks == 0 {
             self.info.update_interval_ticks = 20;
@@ -580,6 +609,7 @@ impl AkaiConfig {
         if self.servux.tweaks_update_interval == 0 {
             self.servux.tweaks_update_interval = 120;
         }
+        self.servux.sync_radius_padding = self.servux.sync_radius_padding.clamp(-16, 16);
         self.servux.tweaks_stackable_shulkers_max =
             self.servux.tweaks_stackable_shulkers_max.clamp(1, 99);
         self

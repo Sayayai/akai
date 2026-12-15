@@ -32,6 +32,12 @@ const STRIP_ENTITY_KEYS: &[&str] = &[
     "OnGround",
     "WanderTarget",
     "wander_target",
+    "Dimension",
+    "HomePos",
+    "home_pos",
+    "HomeRadius",
+    "home_radius",
+    "id",
 ];
 
 const STRIP_BRAIN_MEMORIES: &[&str] = &[
@@ -43,6 +49,10 @@ const STRIP_BRAIN_MEMORIES: &[&str] = &[
     "job_site",
     "potential_job_site",
     "meeting_point",
+    "minecraft:secondary_job_site",
+    "secondary_job_site",
+    "minecraft:hiding_place",
+    "hiding_place",
 ];
 
 #[derive(Clone, Debug)]

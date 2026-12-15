@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::util::crypto::{format_uuid, parse_uuid};
@@ -22,7 +23,13 @@ impl PlacementStorage {
                         "failed to read {}: {primary_err}; falling back to backup",
                         placements_path.display()
                     );
-                    fs::read_to_string(&bak_path).ok()
+                    Some(fs::read_to_string(&bak_path).map_err(|be| {
+                        format!(
+                            "failed to read {} ({primary_err}) and backup {} ({be})",
+                            placements_path.display(),
+                            bak_path.display()
+                        )
+                    })?)
                 }
                 Err(e) => {
                     return Err(format!(
@@ -32,7 +39,9 @@ impl PlacementStorage {
                 }
             }
         } else if bak_path.exists() {
-            fs::read_to_string(&bak_path).ok()
+            Some(fs::read_to_string(&bak_path).map_err(|be| {
+                format!("failed to read backup {}: {be}", bak_path.display())
+            })?)
         } else {
             None
         };
@@ -75,18 +84,31 @@ impl PlacementStorage {
 
         let new_path = temp_new_path(placements_path);
         let bak_path = backup_path(placements_path);
-        fs::write(&new_path, json).map_err(|e| {
-            format!(
-                "failed to write temp placements file {}: {e}",
-                new_path.display()
-            )
-        })?;
+        {
+            let mut f = File::create(&new_path).map_err(|e| {
+                format!(
+                    "failed to create temp placements file {}: {e}",
+                    new_path.display()
+                )
+            })?;
+            f.write_all(json.as_bytes()).map_err(|e| {
+                format!(
+                    "failed to write temp placements file {}: {e}",
+                    new_path.display()
+                )
+            })?;
+            f.sync_all().map_err(|e| {
+                format!(
+                    "failed to sync temp placements file {}: {e}",
+                    new_path.display()
+                )
+            })?;
+        }
 
         if placements_path.exists() {
-            let _ = fs::remove_file(&bak_path);
-            fs::rename(placements_path, &bak_path).map_err(|e| {
+            fs::copy(placements_path, &bak_path).map_err(|e| {
                 format!(
-                    "failed to rotate {} -> {}: {e}",
+                    "failed to backup {} -> {}: {e}",
                     placements_path.display(),
                     bak_path.display()
                 )

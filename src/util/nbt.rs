@@ -7,8 +7,9 @@ use mod_api::{Compound, Tag};
 
 use super::wire::WireReader;
 
-const MAX_NAMED_NBT_BYTES: usize = 128 * 1024 * 1024;
-const MAX_NAMED_NBT_DEPTH: usize = 512;
+const MAX_NAMED_NBT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_NAMED_NBT_DEPTH: usize = 128;
+const MAX_NBT_NODES: usize = 500_000;
 
 pub fn get_str(c: &Compound, key: &str) -> Option<String> {
     match c.get(&key.into()) {
@@ -156,23 +157,23 @@ pub fn decode_servux_nbt(reader: &mut WireReader<'_>) -> Result<Option<Compound>
     }
     let len = len as usize;
     if len > MAX_NAMED_NBT_BYTES {
-        return Err(format!("Servux NBT length {len} exceeds 128 MiB"));
+        return Err(format!("Servux NBT length {len} exceeds 8 MiB"));
     }
     let blob = reader.read_bytes(len)?;
-    let mut decoder = GzDecoder::new(blob);
-    let mut inflated = Vec::new();
-    let mut limited = (&mut decoder).take((MAX_NAMED_NBT_BYTES + 1) as u64);
-    match limited.read_to_end(&mut inflated) {
-        Ok(_) => {
-            if inflated.len() > MAX_NAMED_NBT_BYTES {
-                return Err("decompressed Servux NBT exceeds 128 MiB".to_string());
-            }
-            read_named_compound_root(&inflated)
+    if blob.starts_with(&[0x1f, 0x8b]) {
+        let mut decoder = GzDecoder::new(blob);
+        let mut inflated = Vec::new();
+        let mut limited = (&mut decoder).take(MAX_NAMED_NBT_BYTES.saturating_add(1) as u64);
+        limited
+            .read_to_end(&mut inflated)
+            .map_err(|e| format!("Servux GZIP decode failed: {e}"))?;
+        if inflated.len() > MAX_NAMED_NBT_BYTES {
+            return Err("decompressed Servux NBT exceeds 8 MiB".to_string());
         }
-        Err(_) => {
-            // DataByteBufUtils fallback when payload isn't GZIP-compressed.
-            read_named_compound_root(blob)
-        }
+        read_named_compound_root(&inflated)
+    } else {
+        // DataByteBufUtils uncompressed named NBT fallback.
+        read_named_compound_root(blob)
     }
 }
 
@@ -181,7 +182,7 @@ pub fn decode_gzip_named_nbt(gz_bytes: &[u8], max_bytes: usize) -> Result<Compou
     let decoder = GzDecoder::new(gz_bytes);
     let mut inflated = Vec::new();
     decoder
-        .take((max_bytes + 1) as u64)
+        .take(max_bytes.saturating_add(1) as u64)
         .read_to_end(&mut inflated)
         .map_err(|e| format!("gzip decode failed: {e}"))?;
     if inflated.len() > max_bytes {
@@ -348,11 +349,24 @@ fn write_tag_payload(out: &mut Vec<u8>, tag: &Tag, depth: usize) -> Result<(), S
 struct NbtSliceReader<'a> {
     bytes: &'a [u8],
     pos: usize,
+    nodes: usize,
 }
 
 impl<'a> NbtSliceReader<'a> {
     fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, pos: 0 }
+        Self {
+            bytes,
+            pos: 0,
+            nodes: 0,
+        }
+    }
+
+    fn charge_node(&mut self) -> Result<(), String> {
+        self.nodes += 1;
+        if self.nodes > MAX_NBT_NODES {
+            return Err("NBT node limit exceeded".to_string());
+        }
+        Ok(())
     }
 
     fn take(&mut self, len: usize) -> Result<&'a [u8], String> {
@@ -424,6 +438,7 @@ impl<'a> NbtSliceReader<'a> {
     }
 
     fn read_payload(&mut self, id: u8, depth: usize) -> Result<Tag, String> {
+        self.charge_node()?;
         if matches!(id, 9 | 10) && depth >= MAX_NAMED_NBT_DEPTH {
             return Err("NBT depth limit exceeded".to_string());
         }

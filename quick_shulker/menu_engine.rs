@@ -15,7 +15,7 @@ use crate::util::text;
 use super::container_nbt::{is_nested_forbidden, read_container_slots, write_container_slots};
 use super::registry::{QuickTarget, classify_item, degraded_anvil_id};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SourcePlace {
     PlayerInv {
         player: u128,
@@ -108,6 +108,79 @@ impl MenuManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .contains_key(&uuid)
+    }
+
+    pub fn has_any_open_window(&self, uuid: u128) -> bool {
+        self.has_open_session(uuid)
+            || self
+                .stations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&uuid)
+    }
+
+    /// Handles a modded client (`quickshulkermore`) clicking/keybinding the already-open source slot.
+    /// Returns `true` if the click was consumed (either closed via `right_click_close` or ignored).
+    pub fn handle_source_reclick(
+        &self,
+        host: &mut dyn ServerHost,
+        player: PlayerRef,
+        source: &SourcePlace,
+        cfg: &QuickShulkerConfig,
+    ) -> bool {
+        let uuid = player.uuid();
+        let matches_session = {
+            let guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            guard.get(&uuid).is_some_and(|s| &s.source == source)
+        };
+        if !matches_session {
+            let matches_station = {
+                let guard = self.stations.lock().unwrap_or_else(|e| e.into_inner());
+                guard.get(&uuid).is_some_and(|s| &s.source == source)
+            };
+            if !matches_station {
+                return false;
+            }
+            if cfg.right_click_close {
+                self.stations
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&uuid);
+                host.close_menu(uuid);
+                let _ = player.send_payload(
+                    host,
+                    &mod_api::PayloadId(super::protocol::CHANNEL_OPEN_INV.to_string()),
+                    mod_api::PayloadBytes(Vec::new()),
+                );
+            }
+            return true;
+        }
+        if cfg.right_click_close {
+            let maybe = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&uuid);
+            if let Some(mut session) = maybe {
+                if !matches!(session.kind, SessionKind::EnderChest) {
+                    let _ = persist_session(&mut session, host);
+                }
+                if cfg.play_sounds {
+                    let sound = match session.kind {
+                        SessionKind::EnderChest => "minecraft:block.ender_chest.close",
+                        SessionKind::ShulkerBox => "minecraft:block.shulker_box.close",
+                    };
+                    let _ = player.play_sound(host, sound, SoundSource::Players, 0.7, 1.0);
+                }
+            }
+            host.close_menu(uuid);
+            let _ = player.send_payload(
+                host,
+                &mod_api::PayloadId(super::protocol::CHANNEL_OPEN_INV.to_string()),
+                mod_api::PayloadBytes(Vec::new()),
+            );
+        }
+        true
     }
 
     pub fn is_locked_player_slot(&self, uuid: u128, inv_slot: u32) -> bool {
@@ -333,18 +406,27 @@ impl MenuManager {
                 menu.slot_backing(host, event.slot as usize)
             && session.source.matches_player_inv(uuid, inv_idx as u32)
         {
-            if cfg.right_click_close && event.mode == 0 && event.button == 1 {
-                let _ = persist_session(&mut session, host);
+            if cfg.right_click_close
+                && event.mode == 0
+                && event.button == 1
+                && menu.carried(host).flatten().is_none()
+            {
+                if !matches!(session.kind, SessionKind::EnderChest) {
+                    let _ = persist_session(&mut session, host);
+                }
                 if cfg.play_sounds {
-                    let _ = player.play_sound(
-                        host,
-                        "minecraft:block.shulker_box.close",
-                        SoundSource::Players,
-                        0.7,
-                        1.0,
-                    );
+                    let sound = match session.kind {
+                        SessionKind::EnderChest => "minecraft:block.ender_chest.close",
+                        SessionKind::ShulkerBox => "minecraft:block.shulker_box.close",
+                    };
+                    let _ = player.play_sound(host, sound, SoundSource::Players, 0.7, 1.0);
                 }
                 host.close_menu(uuid);
+                let _ = player.send_payload(
+                    host,
+                    &mod_api::PayloadId(super::protocol::CHANNEL_OPEN_INV.to_string()),
+                    mod_api::PayloadBytes(Vec::new()),
+                );
                 return;
             }
             // Source slot is locked; restore session and do nothing.
@@ -477,7 +559,9 @@ impl MenuManager {
             }
         };
         if let Some(mut session) = maybe_session {
-            if verify_source_live(&session, host) {
+            if !matches!(session.kind, SessionKind::EnderChest)
+                && verify_source_live(&session, host)
+            {
                 let _ = persist_session(&mut session, host);
             }
             if cfg.play_sounds
@@ -648,12 +732,26 @@ impl MenuManager {
         event: &mut ContainerClickEvent<'_>,
         cfg: &QuickShulkerConfig,
     ) -> Flow {
-        if !cfg.lock_source_slot || !self.has_open_session(event.player) {
+        if !cfg.lock_source_slot || !self.has_any_open_window(event.player) {
             return Flow::Continue;
         }
         let Some(player) = host.player(event.player) else {
             return Flow::Continue;
         };
+        // Block hotbar/offhand SWAP (mode == 2) targeting the locked source slot.
+        if event.mode == 2 {
+            let swap_slot = match event.button {
+                0..=8 => Some(event.button as u32),
+                40 => Some(40),
+                _ => None,
+            };
+            if let Some(s) = swap_slot
+                && self.is_locked_player_slot(event.player, s)
+            {
+                event.cancelled = true;
+                return Flow::Cancel;
+            }
+        }
         if let Some(inv_slot) = resolve_player_inv_slot_in_container(host, player, event.window, event.slot)
             && self.is_locked_player_slot(event.player, inv_slot)
         {
@@ -778,6 +876,14 @@ fn replace_item_place(
     .is_ok()
 }
 
+fn canonical_slot_eq(a: Option<&ItemStack>, b: Option<&ItemStack>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => x.count() == y.count() && stacks_mergeable(x, y),
+        _ => false,
+    }
+}
+
 fn verify_source_live(session: &VirtualSession, host: &mut dyn ServerHost) -> bool {
     let Some(live) = read_source_stack(&session.source, host) else {
         return false;
@@ -785,7 +891,25 @@ fn verify_source_live(session: &VirtualSession, host: &mut dyn ServerHost) -> bo
     if matches!(session.kind, SessionKind::EnderChest) {
         return live.item() == session.expected_source.item() && live.count() > 0;
     }
-    live == session.expected_source
+    if live == session.expected_source {
+        return true;
+    }
+    // Horizon / Minecraft 26.3 can normalize DataComponents on round-trip writeback.
+    // Verify identity + canonical 27-slot contents so valid sessions are never closed prematurely
+    // while still rejecting external tampering or shulker swaps.
+    if live.item() != session.expected_source.item()
+        || live.count() != session.expected_source.count()
+        || live.display_name(host) != session.expected_source.display_name(host)
+    {
+        return false;
+    }
+    let live_slots = read_container_slots(&live, host, 27);
+    let expected_slots = read_container_slots(&session.expected_source, host, 27);
+    live_slots.len() == expected_slots.len()
+        && live_slots
+            .iter()
+            .zip(expected_slots.iter())
+            .all(|(a, b)| canonical_slot_eq(a.as_ref(), b.as_ref()))
 }
 
 fn persist_session(session: &mut VirtualSession, host: &mut dyn ServerHost) -> bool {
@@ -801,7 +925,9 @@ fn persist_session(session: &mut VirtualSession, host: &mut dyn ServerHost) -> b
             if !write_source_stack(&session.source, host, Some(next.clone())) {
                 return false;
             }
-            session.expected_source = next;
+            // Re-read the post-roundtrip stack stored by Minecraft so `expected_source` matches
+            // any server-side DataComponent normalization on subsequent clicks.
+            session.expected_source = read_source_stack(&session.source, host).unwrap_or(next);
             true
         }
         SessionKind::EnderChest => {
@@ -844,7 +970,8 @@ pub fn stacks_mergeable(a: &ItemStack, b: &ItemStack) -> bool {
     a.item() == b.item()
         && a.damage() == b.damage()
         && a.damage_component() == b.damage_component()
-        && a.components().map(|c| c.as_nbt()) == b.components().map(|c| c.as_nbt())
+        && a.components().map(|c| c.as_nbt()).filter(|n| !n.is_empty())
+            == b.components().map(|c| c.as_nbt()).filter(|n| !n.is_empty())
 }
 
 #[derive(Clone, Copy)]

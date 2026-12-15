@@ -13,7 +13,7 @@ use super::menu_engine::{
     MenuManager, SourcePlace, effective_max_stack, read_source_stack,
     resolve_player_inv_slot_in_container, stacks_mergeable, write_source_stack,
 };
-use super::registry::{classify_item, is_shulker_box_id};
+use super::registry::{classify_item, has_unopened_loot_table, is_shulker_box_id};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PendingContainerActionKind {
@@ -83,6 +83,9 @@ pub fn handle_container_click(
     let Some(player) = host.player(event.player) else {
         return Flow::Continue;
     };
+    if player.is_spectator(host).unwrap_or(false) {
+        return Flow::Continue;
+    }
     let has_use_perm = permissions::has_perm(host, player, &QUICKSHULKER_USE);
     handle_container_click_with_perm(host, event, cfg, menus, pending, has_use_perm)
 }
@@ -178,7 +181,10 @@ pub fn handle_container_click_with_perm(
         return Flow::Continue;
     };
     let clicked_id = clicked_stack.item().id(host);
-    if !is_shulker_box_id(&clicked_id) || clicked_stack.count() != 1 {
+    if !is_shulker_box_id(&clicked_id)
+        || clicked_stack.count() != 1
+        || has_unopened_loot_table(&clicked_stack)
+    {
         return Flow::Continue;
     }
     if is_nested_forbidden(cursor_stack, host, cfg.prevent_nesting) {
@@ -214,7 +220,9 @@ pub fn flush_pending_actions(
         let Some(player) = host.player(action.player) else {
             continue;
         };
-        if !permissions::has_perm(host, player, &QUICKSHULKER_USE) {
+        if player.is_spectator(host).unwrap_or(false)
+            || !permissions::has_perm(host, player, &QUICKSHULKER_USE)
+        {
             continue;
         }
 
@@ -234,6 +242,12 @@ pub fn flush_pending_actions(
                 if !allowed {
                     continue;
                 }
+                if !is_player_slot
+                    && (!is_shulker_box_id(&clicked_stack.item().id(host))
+                        || clicked_stack.count() != 1)
+                {
+                    continue;
+                }
                 let _ = menus.open_target(host, player, source, clicked_stack, cfg);
             }
             PendingContainerActionKind::Bundle => {
@@ -250,7 +264,10 @@ pub fn flush_pending_actions(
                     continue;
                 };
                 let clicked_id = clicked_stack.item().id(host);
-                if !is_shulker_box_id(&clicked_id) || clicked_stack.count() != 1 {
+                if !is_shulker_box_id(&clicked_id)
+                    || clicked_stack.count() != 1
+                    || has_unopened_loot_table(&clicked_stack)
+                {
                     continue;
                 }
                 if is_nested_forbidden(&cursor_stack, host, cfg.prevent_nesting) {
@@ -267,24 +284,32 @@ pub fn flush_pending_actions(
                 }
 
                 let cursor_place = ItemPlace::PlayerCursor { menu };
-                let _ = host.transaction(|host, tx| {
-                    if let Some(old_res) = cursor_place.resource(host) {
-                        let old_amt = cursor_place.amount(host);
-                        if old_amt > 0 {
-                            cursor_place.extract(host, tx, &old_res, old_amt);
+                let tx_ok = host
+                    .transaction(|host, tx| {
+                        if let Some(old_res) = cursor_place.resource(host) {
+                            let old_amt = cursor_place.amount(host);
+                            if old_amt > 0
+                                && cursor_place.extract(host, tx, &old_res, old_amt) != old_amt
+                            {
+                                return Err(());
+                            }
                         }
-                    }
-                    if let Some(ref rem) = remainder {
-                        let res = ItemResource::of(rem);
-                        let inserted =
-                            ItemPlace::Strict(Box::new(ItemPlace::PlayerCursor { menu }))
-                                .insert(host, tx, &res, rem.count());
-                        if inserted != rem.count() {
-                            return Err(());
+                        if let Some(ref rem) = remainder {
+                            let res = ItemResource::of(rem);
+                            let inserted =
+                                ItemPlace::Strict(Box::new(ItemPlace::PlayerCursor { menu }))
+                                    .insert(host, tx, &res, rem.count());
+                            if inserted != rem.count() {
+                                return Err(());
+                            }
                         }
-                    }
-                    Ok(())
-                });
+                        Ok(())
+                    })
+                    .is_ok();
+                if !tx_ok {
+                    let _ = write_source_stack(&source, host, Some(clicked_stack));
+                    continue;
+                }
 
                 if cfg.play_sounds {
                     let _ = player.play_sound(
@@ -367,7 +392,7 @@ pub fn bundle_into_shulker(
 }
 
 /// Resolves `(SourcePlace, ItemStack, is_player_inventory_slot)` outside `as_guest`.
-fn resolve_click_source(
+pub(crate) fn resolve_click_source(
     host: &mut dyn ServerHost,
     player: PlayerRef,
     window: i32,

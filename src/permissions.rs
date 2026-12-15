@@ -130,7 +130,7 @@ pub static SYNCMATICA_BYPASS_QUOTA: LazyLock<PermissionNode> =
 
 pub fn gather_nodes(nodes: &mut dyn PermissionNodes, cfg: &AkaiConfig) {
     let bypass_default = if cfg.teleport_common.ops_bypass_rules {
-        NodeDefault::Level(PermissionLevel::Owners)
+        NodeDefault::Level(PermissionLevel::Gamemasters)
     } else {
         NodeDefault::Nobody
     };
@@ -152,7 +152,7 @@ pub fn gather_nodes(nodes: &mut dyn PermissionNodes, cfg: &AkaiConfig) {
             &QUICKVILLAGER_PLACE,
             NodeDefault::Level(PermissionLevel::All),
         ),
-        (&QUICKVILLAGER_BYPASS_COOLDOWN, bypass_default.clone()),
+        (&QUICKVILLAGER_BYPASS_COOLDOWN, NodeDefault::Level(PermissionLevel::Gamemasters)),
         (&TPA_USE, NodeDefault::Level(PermissionLevel::All)),
         (&TPAHERE_USE, NodeDefault::Level(PermissionLevel::All)),
         (&TPACCEPT_USE, NodeDefault::Level(PermissionLevel::All)),
@@ -173,7 +173,7 @@ pub fn gather_nodes(nodes: &mut dyn PermissionNodes, cfg: &AkaiConfig) {
         ),
         (
             &HOME_LIMIT_UNLIMITED,
-            NodeDefault::Level(PermissionLevel::Owners),
+            NodeDefault::Level(PermissionLevel::Gamemasters),
         ),
         (&WARP_TP, NodeDefault::Level(PermissionLevel::All)),
         (&WARP_LIST, NodeDefault::Level(PermissionLevel::All)),
@@ -196,7 +196,7 @@ pub fn gather_nodes(nodes: &mut dyn PermissionNodes, cfg: &AkaiConfig) {
         ),
         (
             &WARP_LIMIT_UNLIMITED,
-            NodeDefault::Level(PermissionLevel::Owners),
+            NodeDefault::Level(PermissionLevel::Gamemasters),
         ),
         (&RTP_USE, NodeDefault::Level(PermissionLevel::All)),
         (&RTP_WORLD_OTHER, NodeDefault::Level(PermissionLevel::All)),
@@ -239,7 +239,7 @@ pub fn gather_nodes(nodes: &mut dyn PermissionNodes, cfg: &AkaiConfig) {
         (&SERVUX_LITEMATICS, NodeDefault::Level(PermissionLevel::All)),
         (
             &SERVUX_LITEMATICS_PASTE,
-            NodeDefault::Level(PermissionLevel::All),
+            NodeDefault::Level(PermissionLevel::Gamemasters),
         ),
         (&SERVUX_TWEAKS, NodeDefault::Level(PermissionLevel::All)),
         (&SYNCMATICA_UPLOAD, NodeDefault::Level(PermissionLevel::All)),

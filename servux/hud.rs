@@ -11,7 +11,7 @@ use crate::util::nbt::{
 };
 use crate::util::wire::{WireReader, WireWriter};
 
-use super::packet_splitter::PacketSplitter;
+use super::packet_splitter::{MAX_TOTAL_PER_PACKET_S2C, PacketSplitter};
 
 pub const CHANNEL_HUD: &str = "servux:hud_metadata";
 pub const PROTOCOL_VERSION: i32 = 3;
@@ -115,7 +115,6 @@ impl HudProvider {
             }
             C2S_RECIPE_MANAGER_REQUEST => {
                 let _ = decode_servux_data_nbt(&mut reader)?;
-                let _recipes = host.known_recipes();
                 let mut root = Compound::new();
                 // Horizon exposes numeric recipe tokens; emit valid RecipeManager envelope cleanly.
                 root.insert("RecipeManager".into(), Tag::List(Vec::new()));
@@ -149,7 +148,6 @@ impl HudProvider {
                 }
             }
             C2S_UNREGISTER_REPLY => {
-                let _ = decode_servux_data_nbt(&mut reader);
                 self.on_player_logged_out(uuid);
             }
             _ => {}
@@ -260,25 +258,17 @@ impl HudProvider {
                 out.insert("mob_caps".into(), Tag::Compound(mob.clone()));
             }
             if !out.is_empty() {
-                if let Ok(encoded) = encode_servux_data_nbt(&out) {
-                    if encoded.len() <= 32_768 {
-                        let mut w = WireWriter::with_capacity(encoded.len() + 8);
-                        w.write_varint(S2C_DATA_LOGGER_TICK);
-                        w.write_bytes(&encoded);
-                        let _ = player.send_payload(
-                            host,
-                            &PayloadId(CHANNEL_HUD.to_string()),
-                            PayloadBytes(w.into_bytes()),
-                        );
-                    } else {
-                        let _ = splitter.send_split_compound(
-                            host,
-                            player,
-                            CHANNEL_HUD,
-                            S2C_NBT_RESPONSE_DATA,
-                            &out,
-                        );
-                    }
+                if let Ok(encoded) = encode_servux_data_nbt(&out)
+                    && encoded.len().saturating_add(8) <= MAX_TOTAL_PER_PACKET_S2C
+                {
+                    let mut w = WireWriter::with_capacity(encoded.len() + 8);
+                    w.write_varint(S2C_DATA_LOGGER_TICK);
+                    w.write_bytes(&encoded);
+                    let _ = player.send_payload(
+                        host,
+                        &PayloadId(CHANNEL_HUD.to_string()),
+                        PayloadBytes(w.into_bytes()),
+                    );
                 }
             }
         }
@@ -309,7 +299,16 @@ fn build_spawn_and_meta(
         set_str(&mut nbt, "name", "hud_data");
         set_str(&mut nbt, "id", CHANNEL_HUD);
         set_i32(&mut nbt, "version", PROTOCOL_VERSION);
-        set_str(&mut nbt, "servux", "Akai-0.1.0");
+        set_str(&mut nbt, "servux", super::SERVUX_MOD_STRING);
+        if cfg.servux.hud_loggers_enabled {
+            let mut loggers = Compound::new();
+            loggers.insert("tps".into(), Tag::Byte(i8::from(cfg.servux.hud_tps_enabled)));
+            loggers.insert(
+                "mob_caps".into(),
+                Tag::Byte(i8::from(cfg.servux.hud_mob_caps_enabled)),
+            );
+            nbt.insert("Loggers".into(), Tag::Compound(loggers));
+        }
     }
 
     if let Some(overworld) = find_overworld(host) {
@@ -335,13 +334,19 @@ fn build_spawn_and_meta(
 }
 
 fn build_tps_compound(host: &dyn ServerHost) -> Compound {
-    let (tps_raw, mspt_raw) = host.tick_stats();
-    let mspt = if mspt_raw.is_finite() { mspt_raw } else { 50.0 };
-    let tps = if tps_raw.is_finite() {
-        f64::from(tps_raw).clamp(0.0, 20.0)
+    let (target_rate_raw, mspt_raw) = host.tick_stats();
+    let target_rate = if target_rate_raw.is_finite() && target_rate_raw > 0.0 {
+        f64::from(target_rate_raw)
     } else {
-        (1000.0 / mspt.max(50.0)).min(20.0)
+        20.0
     };
+    let target_mspt = 1000.0 / target_rate;
+    let mspt = if mspt_raw.is_finite() && mspt_raw >= 0.0 {
+        mspt_raw
+    } else {
+        target_mspt
+    };
+    let tps = (1000.0 / mspt.max(target_mspt)).clamp(0.0, target_rate);
 
     let mut c = Compound::new();
     c.insert("mspt".into(), Tag::Double(mspt.to_bits()));
@@ -368,25 +373,28 @@ fn build_mob_caps_compound(host: &dyn ServerHost) -> Compound {
             continue;
         }
 
-        // Count unique loaded spawnable chunks around active players in this dimension (8-chunk radius = 17x17 = 289 chunks).
-        let mut seen_chunks = HashSet::new();
+        // Count unique loaded spawnable chunks around non-spectator players in this dimension (8-chunk radius = 17x17 = 289 chunks).
+        let mut visited_chunks = HashSet::new();
+        let mut spawnable_chunks = 0i32;
         for p in &players {
+            if p.is_spectator(host).unwrap_or(false) {
+                continue;
+            }
             if let Some(pos) = p.entity().position(host) {
                 let cx0 = (pos[0].floor() as i32).div_euclid(16);
                 let cz0 = (pos[2].floor() as i32).div_euclid(16);
                 for dx in -8..=8 {
                     for dz in -8..=8 {
                         let key = (cx0 + dx, cz0 + dz);
-                        if !seen_chunks.contains(&key)
+                        if visited_chunks.insert(key)
                             && level.can_spawn_entities_in_chunk(host, [key.0, key.1]).unwrap_or(false)
                         {
-                            seen_chunks.insert(key);
+                            spawnable_chunks += 1;
                         }
                     }
                 }
             }
         }
-        let spawnable_chunks = seen_chunks.len() as i32;
         if spawnable_chunks <= 0 {
             continue;
         }

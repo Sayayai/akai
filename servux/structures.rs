@@ -79,8 +79,8 @@ impl StructuresProvider {
                 set_str(&mut meta, "name", "structure_bounding_boxes");
                 set_str(&mut meta, "id", CHANNEL_STRUCTURES);
                 set_i32(&mut meta, "version", PROTOCOL_VERSION);
-                set_str(&mut meta, "servux", "Akai-0.1.0");
-                set_i32(&mut meta, "timeout", cfg.servux.structures_timeout as i32);
+                set_str(&mut meta, "servux", super::SERVUX_MOD_STRING);
+                set_i32(&mut meta, "timeout", cfg.servux.structures_timeout.min(i32::MAX as u64) as i32);
 
                 let mut w = WireWriter::with_capacity(128);
                 w.write_varint(S2C_METADATA);

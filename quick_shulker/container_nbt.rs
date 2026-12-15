@@ -69,12 +69,8 @@ pub fn write_container_slots(
     let removal_key = format!("!{CONTAINER_COMPONENT_ID}");
     if entries.is_empty() {
         comps.remove(&CONTAINER_COMPONENT_ID.into());
-        if host
-            .item_default_component(stack.item(), CONTAINER_COMPONENT_ID)
-            .is_some()
-        {
-            comps.insert(removal_key.as_str().into(), Tag::Compound(Compound::new()));
-        }
+        comps.remove(&removal_key.as_str().into());
+        let _ = host;
     } else {
         comps.remove(&removal_key.as_str().into());
         comps.insert(CONTAINER_COMPONENT_ID.into(), Tag::List(entries));
