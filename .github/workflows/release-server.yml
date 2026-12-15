@@ -125,12 +125,11 @@ jobs:
         with:
           path: dist-in
 
-      - name: 打包源码 .hmod 并生成 SHA256SUMS.txt
+      - name: 汇总发布产物并生成 SHA256SUMS.txt
         run: |
           mkdir -p release-assets
           cp dist-in/akai-server-amd64/*.tar.gz release-assets/
           cp dist-in/akai-server-arm64/*.tar.gz release-assets/
-          python3 scripts/e2e/akai_live_e2e.py --pack-only --akai-src . --hmod "release-assets/akai-${{ steps.meta.outputs.tag }}.hmod"
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
           ls -lh release-assets/
           cat release-assets/SHA256SUMS.txt
@@ -140,12 +139,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
-          NOTES="基于 Horizon 26.3（\`${SDK_TAG}\`）预编译的 **Linux amd64** 与 **Linux arm64** 定制开服整合包，已内置 Akai 纯服务端原生模组（快捷盒子、快捷村民含内置村民/僵尸村民/流浪商人头颅、传送套件、Servux 协议、Syncmatica 共享投影）及数据导入工具 \`horizon-prepare\`。
+          NOTES="基于 Horizon 26.3（\`${SDK_TAG}\`）预编译的 **Linux amd64** 与 **Linux arm64** 定制开服整合包，已内置 Akai 纯服务端原生模组（快捷盒子、快捷村民含内置头颅与客户端语言本地化交易预览、传送套件、Tab 状态信息显示、Servux 协议、Syncmatica 共享投影）及数据导入工具 \`horizon-prepare\`。
 
           ### 快速开服（3 步）
           1. 解压 \`akai-server-${TAG}-linux-<arch>.tar.gz\`
           2. 导入你的 Minecraft 26.3 资源目录：\`./horizon-server --dir . import-resources /path/to/26.3-resources\`（或使用包内自带的 \`./horizon-prepare\` 从正版文件导出到 \`./resources\`）
-          3. 运行 \`./start.sh\` 即可直接开服，Akai 自动加载，无需 Rust/客户端模组。
+          3. 运行 \`./start.sh\` 即可直接开服，Akai 自动加载，无需 Rust/客户端模组；玩家消息自动跟随各自客户端语言。
 
           ### 许可证与合规声明
           - **Akai 模组**：采用 MIT License 开源（详见仓库根目录 \`LICENSE\`）。

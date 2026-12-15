@@ -1,4 +1,4 @@
-name: Akai 构建与测试
+name: Akai PR 全面自动化测试
 
 on:
   pull_request:
@@ -12,23 +12,20 @@ on:
         description: "与 horizon-mod.toml 匹配的 SDK 标签"
         required: false
         default: "sdk-95beb8fa"
-      run_offscreen:
-        description: "启用 Stage 3 --offscreen 离屏 UI 测试（需提供 26.3 资源目录）"
-        type: boolean
-        required: false
-        default: false
 
 env:
   SDK_REPO: ${{ inputs.sdk_repo || 'Sayayai/horizonarm' }}
   SDK_TAG: ${{ inputs.sdk_tag || 'sdk-95beb8fa' }}
+  RUST_PIN: "1.99.1"
   HORIZON_NO_AUDIO: "1"
   HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
   HORIZON_TELEMETRY_URL: "off"
 
 jobs:
-  unit-and-integration:
-    name: Rust 单元测试与集成测试 (58 项)
-    runs-on: ubuntu-latest
+  unit-and-comprehensive-e2e:
+    name: Rust 全模块单元测试与全面集成 E2E 测试
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: 拉取代码仓库
         run: |
@@ -60,6 +57,97 @@ jobs:
           tar -xJf /tmp/api-source.tar.xz -C .horizon/sdk/api
           rm -f /tmp/api-source.tar.xz
 
-      - name: 运行 cargo test（单元测试 + 磁盘集成测试）
-        run: cargo test --verbose
+      - name: 校验全目标编译（lib + integration tests）
+        run: cargo check --all-targets
 
+      - name: 单元测试（cargo test --lib）
+        run: cargo test --lib --verbose
+
+      - name: E2E — 配置与客户端多语言（e2e_config_i18n）
+        run: cargo test --test e2e_config_i18n --verbose
+
+      - name: E2E — 指令树与 Tab 补全（e2e_commands）
+        run: cargo test --test e2e_commands --verbose
+
+      - name: E2E — 快捷盒子（e2e_quick_shulker）
+        run: cargo test --test e2e_quick_shulker --verbose
+
+      - name: E2E — 快捷村民（e2e_quick_villager）
+        run: cargo test --test e2e_quick_villager --verbose
+
+      - name: E2E — 传送套件与 SQLite（e2e_teleport）
+        run: cargo test --test e2e_teleport --verbose
+
+      - name: E2E — Tab 信息栏（e2e_info）
+        run: cargo test --test e2e_info --verbose
+
+      - name: E2E — Servux 协议（e2e_servux）
+        run: cargo test --test e2e_servux --verbose
+
+      - name: E2E — Syncmatica 共享投影（e2e_syncmatica）
+        run: cargo test --test e2e_syncmatica --verbose
+
+  native-dylib-build-check:
+    name: Horizon 26.3 原生服务端 dylib 编译验证 (amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: 拉取代码仓库
+        run: |
+          git clone --depth=1 "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" .
+          git fetch --depth=1 origin "${{ github.sha }}" || true
+          git checkout "${{ github.sha }}" || true
+
+      - name: 安装锁定版本 Rust 工具链 (${{ env.RUST_PIN }})
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_PIN }}
+          targets: x86_64-unknown-linux-gnu
+
+      - name: 下载 Horizon 预编译服务端 SDK (${{ env.SDK_TAG }})
+        run: |
+          mkdir -p /tmp/horizon-server-sdk
+          curl -fsSL "https://github.com/${SDK_REPO}/releases/download/${SDK_TAG}/runtime-x86_64-unknown-linux-gnu-server.tar.xz" -o /tmp/horizon-server-sdk/runtime.tar.xz
+          curl -fsSL "https://github.com/${SDK_REPO}/releases/download/${SDK_TAG}/api-x86_64-unknown-linux-gnu-server.tar.xz" -o /tmp/horizon-server-sdk/api.tar.xz
+          tar -xJf /tmp/horizon-server-sdk/runtime.tar.xz -C /tmp/horizon-server-sdk
+          tar -xJf /tmp/horizon-server-sdk/api.tar.xz -C /tmp/horizon-server-sdk
+          rm -f /tmp/horizon-server-sdk/*.tar.xz
+
+      - name: 编译原生 libakai.so 并验证引擎打包结构
+        run: |
+          python3 - << 'PY'
+          import json, sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path("scripts/e2e").resolve()))
+          import akai_live_e2e
+
+          out_dir = Path("/tmp/akai-native-ci-out")
+          engine = akai_live_e2e.build_native_server_engine(
+              Path(".").resolve(),
+              Path("/tmp/horizon-server-sdk").resolve(),
+              out_dir,
+              stage_root=Path("/tmp/akai-native-ci-stage"),
+          )
+          assert engine.is_file(), f"missing engine: {engine}"
+          assert (out_dir / "libakai.so").is_file(), "missing libakai.so"
+          meta = json.loads((out_dir / "native-mods.json").read_text(encoding="utf-8"))
+          assert meta["mods"][0]["id"] == "akai"
+          print("[CI] Verified native server dylib build:", out_dir / "libakai.so")
+          PY
+
+  local-harness-self-test:
+    name: 本地测试地图生成器与 Fabric+MCP 联调脚本自检
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: 拉取代码仓库
+        run: |
+          git clone --depth=1 "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" .
+          git fetch --depth=1 origin "${{ github.sha }}" || true
+          git checkout "${{ github.sha }}" || true
+
+      - name: 校验 Python 脚本语法与自检（测试地图 + 投影文件 + MCP 客户端封装）
+        run: |
+          python3 -m py_compile scripts/e2e/*.py
+          python3 scripts/e2e/build_test_map.py --self-test
+          python3 scripts/e2e/akai_fabric_mcp_e2e.py --self-test

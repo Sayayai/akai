@@ -153,10 +153,11 @@ impl MenuManager {
 
         // Prevent opening a new QuickShulker window when clicking its own locked source slot if right_click_close is handled upstream.
         match target {
-            QuickTarget::ShulkerBox { title } => {
+            QuickTarget::ShulkerBox { title_key } => {
+                let fallback = crate::util::i18n::get_for_player(uuid, "quick_shulker.title.shulker_box");
                 let display_title = source_stack
                     .display_name(host)
-                    .unwrap_or_else(|| text::non_italic(title, "white"));
+                    .unwrap_or_else(|| text::translatable_non_italic(title_key, fallback, Vec::new(), "white"));
                 let contents = read_container_slots(&source_stack, host, 27);
                 self.open_virtual_chest(
                     host,
@@ -170,7 +171,7 @@ impl MenuManager {
                     cfg.play_sounds,
                 )
             }
-            QuickTarget::EnderChest { title } => {
+            QuickTarget::EnderChest { title_key } => {
                 let mut contents = vec![None; 27];
                 if let Some(ec_slots) = player.ender_chest(host) {
                     for (idx, stack) in ec_slots {
@@ -179,7 +180,8 @@ impl MenuManager {
                         }
                     }
                 }
-                let display_title = text::non_italic(title, "white");
+                let fallback = crate::util::i18n::get_for_player(uuid, "quick_shulker.title.ender_chest");
+                let display_title = text::translatable_non_italic(title_key, fallback, Vec::new(), "white");
                 self.open_virtual_chest(
                     host,
                     player,
@@ -646,7 +648,7 @@ impl MenuManager {
         event: &mut ContainerClickEvent<'_>,
         cfg: &QuickShulkerConfig,
     ) -> Flow {
-        if !cfg.lock_source_slot {
+        if !cfg.lock_source_slot || !self.has_open_session(event.player) {
             return Flow::Continue;
         }
         let Some(player) = host.player(event.player) else {

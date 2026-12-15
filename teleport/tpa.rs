@@ -84,7 +84,7 @@ impl TpaManager {
                     host,
                     text::warn(
                         prefix,
-                        i18n::fmt("teleport.tpa.expired_to", &[("name", &target_name)]),
+                        i18n::fmt_for_player(req_uuid, "teleport.tpa.expired_to", &[("name", &target_name)]),
                     ),
                 );
             }
@@ -101,8 +101,9 @@ impl TpaManager {
         direction: TpaDirection,
     ) {
         let prefix = &cfg.general.message_prefix;
+        let caller_uuid = caller.uuid();
         if !cfg.tpa.enabled {
-            let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.tpa.disabled")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(caller_uuid, "teleport.tpa.disabled")));
             return;
         }
         let perm = match direction {
@@ -110,17 +111,17 @@ impl TpaManager {
             TpaDirection::SummonHere => &TPAHERE_USE,
         };
         if !permissions::has_perm(host, caller, perm) {
-            let _ = caller.tell(host, text::error(prefix, &i18n::get("common.no_permission")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(caller_uuid, "common.no_permission")));
             return;
         }
         if cfg.tpa.cooldown_seconds > 0 && !is_cooldown_bypassed(host, caller, &BYPASS_CD_TPA) {
-            if let Ok(ms) = db.get_cooldown_remaining_ms(caller.uuid(), "tpa")
+            if let Ok(ms) = db.get_cooldown_remaining_ms(caller_uuid, "tpa")
                 && ms > 0
             {
                 let secs = (ms + 999) / 1000;
                 let _ = caller.tell(
                     host,
-                    text::warn(prefix, i18n::fmt("teleport.tpa.cooldown", &[("secs", &secs.to_string())])),
+                    text::warn(prefix, i18n::fmt_for_player(caller_uuid, "teleport.tpa.cooldown", &[("secs", &secs.to_string())])),
                 );
                 return;
             }
@@ -129,19 +130,20 @@ impl TpaManager {
         let Some(target) = host.players().player_by_name(target_name) else {
             let _ = caller.tell(
                 host,
-                text::error(prefix, i18n::fmt("teleport.tpa.player_offline", &[("name", target_name)])),
+                text::error(prefix, i18n::fmt_for_player(caller_uuid, "teleport.tpa.player_offline", &[("name", target_name)])),
             );
             return;
         };
-        if target.uuid() == caller.uuid() {
-            let _ = caller.tell(host, text::warn(prefix, &i18n::get("teleport.tpa.self_request")));
+        let target_uuid = target.uuid();
+        if target_uuid == caller_uuid {
+            let _ = caller.tell(host, text::warn(prefix, &i18n::get_for_player(caller_uuid, "teleport.tpa.self_request")));
             return;
         }
-        if db.is_ignoring_tpa(target.uuid()).unwrap_or(false) {
+        if db.is_ignoring_tpa(target_uuid).unwrap_or(false) {
             let tname = target.name(host).unwrap_or_else(|| target_name.to_string());
             let _ = caller.tell(
                 host,
-                text::warn(prefix, i18n::fmt("teleport.tpa.target_disabled", &[("name", &tname)])),
+                text::warn(prefix, i18n::fmt_for_player(caller_uuid, "teleport.tpa.target_disabled", &[("name", &tname)])),
             );
             return;
         }
@@ -151,9 +153,9 @@ impl TpaManager {
         let timeout = Duration::from_secs(cfg.tpa.request_timeout_seconds.max(5));
 
         let req = TpaRequest {
-            requester: caller.uuid(),
+            requester: caller_uuid,
             requester_name: caller_name.clone(),
-            target: target.uuid(),
+            target: target_uuid,
             target_name: resolved_target_name.clone(),
             direction,
             expires_at: Instant::now() + timeout,
@@ -164,9 +166,9 @@ impl TpaManager {
                 .pending_by_target
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let queue = guard.entry(target.uuid()).or_default();
+            let queue = guard.entry(target_uuid).or_default();
             // Deduplicate existing request from same requester so LIFO brings latest forward cleanly.
-            queue.retain(|r| r.requester != caller.uuid());
+            queue.retain(|r| r.requester != caller_uuid);
             if queue.len() >= cfg.tpa.max_pending_per_player.max(1) {
                 queue.remove(0);
             }
@@ -179,33 +181,33 @@ impl TpaManager {
                 prefix,
                 match direction {
                     TpaDirection::ToTarget => {
-                        i18n::fmt("teleport.tpa.sent_to", &[("name", &resolved_target_name)])
+                        i18n::fmt_for_player(caller_uuid, "teleport.tpa.sent_to", &[("name", &resolved_target_name)])
                     }
                     TpaDirection::SummonHere => {
-                        i18n::fmt("teleport.tpa.sent_here", &[("name", &resolved_target_name)])
+                        i18n::fmt_for_player(caller_uuid, "teleport.tpa.sent_here", &[("name", &resolved_target_name)])
                     }
                 },
             ),
         );
 
         let action_desc = match direction {
-            TpaDirection::ToTarget => i18n::fmt("teleport.tpa.incoming_to", &[("name", &caller_name)]),
+            TpaDirection::ToTarget => i18n::fmt_for_player(target_uuid, "teleport.tpa.incoming_to", &[("name", &caller_name)]),
             TpaDirection::SummonHere => {
-                i18n::fmt("teleport.tpa.incoming_here", &[("name", &caller_name)])
+                i18n::fmt_for_player(target_uuid, "teleport.tpa.incoming_here", &[("name", &caller_name)])
             }
         };
         let mut msg = text::prefixed(prefix, action_desc, "yellow");
         msg = msg.append(text::clickable_command(
-            &i18n::get("teleport.tpa.accept_btn"),
+            &i18n::get_for_player(target_uuid, "teleport.tpa.accept_btn"),
             "green",
             &format!("/tpaccept {caller_name}"),
-            &i18n::get("teleport.tpa.accept_hover"),
+            &i18n::get_for_player(target_uuid, "teleport.tpa.accept_hover"),
         ));
         msg = msg.append(text::clickable_command(
-            &i18n::get("teleport.tpa.deny_btn"),
+            &i18n::get_for_player(target_uuid, "teleport.tpa.deny_btn"),
             "red",
             &format!("/tpdeny {caller_name}"),
-            &i18n::get("teleport.tpa.deny_hover"),
+            &i18n::get_for_player(target_uuid, "teleport.tpa.deny_hover"),
         ));
         let _ = target.tell(host, msg);
     }
@@ -220,22 +222,23 @@ impl TpaManager {
         requester_filter: Option<&str>,
     ) {
         let prefix = &cfg.general.message_prefix;
+        let uuid = caller.uuid();
         if !permissions::has_perm(host, caller, &TPACCEPT_USE) {
-            let _ = caller.tell(host, text::error(prefix, &i18n::get("common.no_permission")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "common.no_permission")));
             return;
         }
-        let Some(req) = self.pop_request(caller.uuid(), requester_filter) else {
-            let _ = caller.tell(host, text::warn(prefix, &i18n::get("teleport.tpa.no_pending")));
+        let Some(req) = self.pop_request(uuid, requester_filter) else {
+            let _ = caller.tell(host, text::warn(prefix, &i18n::get_for_player(uuid, "teleport.tpa.no_pending")));
             return;
         };
         if Instant::now() >= req.expires_at {
-            let _ = caller.tell(host, text::warn(prefix, &i18n::get("teleport.tpa.expired")));
+            let _ = caller.tell(host, text::warn(prefix, &i18n::get_for_player(uuid, "teleport.tpa.expired")));
             return;
         }
         let Some(requester) = host.player(req.requester) else {
             let _ = caller.tell(
                 host,
-                text::warn(prefix, i18n::fmt("teleport.tpa.requester_offline", &[("name", &req.requester_name)])),
+                text::warn(prefix, i18n::fmt_for_player(uuid, "teleport.tpa.requester_offline", &[("name", &req.requester_name)])),
             );
             return;
         };
@@ -244,7 +247,7 @@ impl TpaManager {
             host,
             text::success(
                 prefix,
-                i18n::fmt("teleport.tpa.accepted", &[("name", &req.requester_name)]),
+                i18n::fmt_for_player(uuid, "teleport.tpa.accepted", &[("name", &req.requester_name)]),
             ),
         );
 
@@ -255,12 +258,12 @@ impl TpaManager {
                     db,
                     cfg,
                     requester,
-                    TeleportTarget::Player(caller.uuid()),
+                    TeleportTarget::Player(uuid),
                     "tpa",
                     cfg.tpa.cooldown_seconds,
                     &BYPASS_CD_TPA,
                     true,
-                    i18n::fmt("teleport.tpa.teleported_to", &[("name", &req.target_name)]),
+                    i18n::fmt_for_player(requester.uuid(), "teleport.tpa.teleported_to", &[("name", &req.target_name)]),
                 );
             }
             TpaDirection::SummonHere => {
@@ -274,7 +277,7 @@ impl TpaManager {
                     cfg.tpa.cooldown_seconds,
                     &BYPASS_CD_TPA,
                     true,
-                    i18n::fmt("teleport.tpa.teleported_to", &[("name", &req.requester_name)]),
+                    i18n::fmt_for_player(uuid, "teleport.tpa.teleported_to", &[("name", &req.requester_name)]),
                 );
             }
         }
@@ -288,22 +291,23 @@ impl TpaManager {
         requester_filter: Option<&str>,
     ) {
         let prefix = &cfg.general.message_prefix;
+        let uuid = caller.uuid();
         if !permissions::has_perm(host, caller, &TPDENY_USE) {
-            let _ = caller.tell(host, text::error(prefix, &i18n::get("common.no_permission")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "common.no_permission")));
             return;
         }
-        let Some(req) = self.pop_request(caller.uuid(), requester_filter) else {
-            let _ = caller.tell(host, text::warn(prefix, &i18n::get("teleport.tpa.no_pending_deny")));
+        let Some(req) = self.pop_request(uuid, requester_filter) else {
+            let _ = caller.tell(host, text::warn(prefix, &i18n::get_for_player(uuid, "teleport.tpa.no_pending_deny")));
             return;
         };
         let _ = caller.tell(
             host,
-            text::info(prefix, i18n::fmt("teleport.tpa.denied", &[("name", &req.requester_name)])),
+            text::info(prefix, i18n::fmt_for_player(uuid, "teleport.tpa.denied", &[("name", &req.requester_name)])),
         );
         if let Some(requester) = host.player(req.requester) {
             let _ = requester.tell(
                 host,
-                text::warn(prefix, i18n::fmt("teleport.tpa.denied_notify", &[("name", &req.target_name)])),
+                text::warn(prefix, i18n::fmt_for_player(req.requester, "teleport.tpa.denied_notify", &[("name", &req.target_name)])),
             );
         }
     }
@@ -316,8 +320,9 @@ impl TpaManager {
         target_filter: Option<&str>,
     ) {
         let prefix = &cfg.general.message_prefix;
+        let uuid = caller.uuid();
         if !permissions::has_perm(host, caller, &TPACANCEL_USE) {
-            let _ = caller.tell(host, text::error(prefix, &i18n::get("common.no_permission")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "common.no_permission")));
             return;
         }
         let removed: Vec<TpaRequest> = {
@@ -329,7 +334,7 @@ impl TpaManager {
             for queue in guard.values_mut() {
                 let mut i = 0;
                 while i < queue.len() {
-                    let matches = queue[i].requester == caller.uuid()
+                    let matches = queue[i].requester == uuid
                         && target_filter
                             .is_none_or(|f| queue[i].target_name.eq_ignore_ascii_case(f));
                     if matches {
@@ -344,7 +349,7 @@ impl TpaManager {
         };
 
         if removed.is_empty() {
-            let _ = caller.tell(host, text::warn(prefix, &i18n::get("teleport.tpa.no_outgoing")));
+            let _ = caller.tell(host, text::warn(prefix, &i18n::get_for_player(uuid, "teleport.tpa.no_outgoing")));
             return;
         }
         for r in removed {
@@ -353,30 +358,31 @@ impl TpaManager {
                     host,
                     text::info(
                         prefix,
-                        i18n::fmt("teleport.tpa.cancelled_notify", &[("name", &r.requester_name)]),
+                        i18n::fmt_for_player(r.target, "teleport.tpa.cancelled_notify", &[("name", &r.requester_name)]),
                     ),
                 );
             }
         }
-        let _ = caller.tell(host, text::success(prefix, &i18n::get("teleport.tpa.cancelled")));
+        let _ = caller.tell(host, text::success(prefix, &i18n::get_for_player(uuid, "teleport.tpa.cancelled")));
     }
 
     pub fn cmd_tptoggle(&self, host: &mut dyn ServerHost, db: &Database, cfg: &AkaiConfig, caller: PlayerRef) {
         let prefix = &cfg.general.message_prefix;
+        let uuid = caller.uuid();
         if !permissions::has_perm(host, caller, &TPTOGGLE_USE) {
-            let _ = caller.tell(host, text::error(prefix, &i18n::get("common.no_permission")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "common.no_permission")));
             return;
         }
-        let cur = db.is_ignoring_tpa(caller.uuid()).unwrap_or(false);
+        let cur = db.is_ignoring_tpa(uuid).unwrap_or(false);
         let next = !cur;
-        if let Err(e) = db.set_ignoring_tpa(caller.uuid(), next) {
-            let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
+        if let Err(e) = db.set_ignoring_tpa(uuid, next) {
+            let _ = caller.tell(host, text::error(prefix, i18n::fmt_for_player(uuid, "teleport.back.db_error", &[("err", &e)])));
             return;
         }
         let msg = if next {
-            &i18n::get("teleport.tpa.toggle_disabled")
+            i18n::get_for_player(uuid, "teleport.tpa.toggle_disabled")
         } else {
-            &i18n::get("teleport.tpa.toggle_enabled")
+            i18n::get_for_player(uuid, "teleport.tpa.toggle_enabled")
         };
         let _ = caller.tell(host, text::success(prefix, msg));
     }

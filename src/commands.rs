@@ -1,7 +1,9 @@
-use crate::util::i18n;
+use std::sync::Arc;
+
 use mod_api::{
-    Command, CommandArgumentValue, CommandInvocation, CommandSource, Flow, PermissionLevel,
-    PlayerRef, RegisterNodeCommandsEvent, RunModCommandEvent, ServerHost, Suggestion,
+    Command, CommandArgumentError, CommandArgumentKind, CommandArgumentType, CommandArgumentValue,
+    CommandInvocation, CommandSender, CommandSource, CommandSuggestion, Flow, PermissionLevel,
+    PlayerRef, RegisterNodeCommandsEvent, Registrar, RunModCommandEvent, ServerHost, Suggestion,
     TabCompleteEvent, Text,
 };
 
@@ -15,7 +17,7 @@ use crate::permissions::{
     TPDENY_USE, TPTOGGLE_USE, WARP_DELETE_ANY, WARP_DELETE_OWN, WARP_EDIT_ANY, WARP_EDIT_OWN,
     WARP_LIST, WARP_SET, WARP_TP,
 };
-use crate::util::text;
+use crate::util::{i18n, text};
 
 const TELEPORT_ROOTS: &[&str] = &[
     "tpa",
@@ -56,46 +58,236 @@ impl CommandFeedback for ServerFeedback<'_> {
     }
 }
 
-pub fn register_node_commands(event: &mut RegisterNodeCommandsEvent<'_>, _cfg: &AkaiConfig) {
+/// Custom Brigadier argument type for a player's home names.
+/// Registering it causes Horizon to send `minecraft:ask_server` in the client's command tree so
+/// typing `/home h` immediately requests and displays completions from the server.
+pub struct HomeNameArgument {
+    cache: Arc<PositionCache>,
+}
+
+impl HomeNameArgument {
+    pub fn new(cache: Arc<PositionCache>) -> Self {
+        Self { cache }
+    }
+}
+
+impl CommandArgumentType for HomeNameArgument {
+    fn kind(&self) -> CommandArgumentKind {
+        CommandArgumentKind::Word
+    }
+
+    fn parse(&self, input: &str) -> Result<String, CommandArgumentError> {
+        if input.is_empty() {
+            return Err(CommandArgumentError::new(Text::literal("home name cannot be empty")));
+        }
+        Ok(input.to_owned())
+    }
+
+    fn suggest(&self, sender: Option<&CommandSender>, prefix: &str) -> Vec<CommandSuggestion> {
+        let Some(sender) = sender else {
+            return Vec::new();
+        };
+        let prefix_lower = prefix.to_ascii_lowercase();
+        self.cache
+            .home_names(sender.uuid())
+            .into_iter()
+            .filter(|name| name.to_ascii_lowercase().starts_with(&prefix_lower))
+            .map(CommandSuggestion::new)
+            .collect()
+    }
+}
+
+/// Custom Brigadier argument type for public warp names (`ask_server`).
+pub struct WarpNameArgument {
+    cache: Arc<PositionCache>,
+}
+
+impl WarpNameArgument {
+    pub fn new(cache: Arc<PositionCache>) -> Self {
+        Self { cache }
+    }
+}
+
+impl CommandArgumentType for WarpNameArgument {
+    fn kind(&self) -> CommandArgumentKind {
+        CommandArgumentKind::Word
+    }
+
+    fn parse(&self, input: &str) -> Result<String, CommandArgumentError> {
+        if input.is_empty() {
+            return Err(CommandArgumentError::new(Text::literal("warp name cannot be empty")));
+        }
+        Ok(input.to_owned())
+    }
+
+    fn suggest(&self, _sender: Option<&CommandSender>, prefix: &str) -> Vec<CommandSuggestion> {
+        let prefix_lower = prefix.to_ascii_lowercase();
+        self.cache
+            .all_warp_names()
+            .into_iter()
+            .filter(|name| name.to_ascii_lowercase().starts_with(&prefix_lower))
+            .map(CommandSuggestion::new)
+            .collect()
+    }
+}
+
+/// Custom Brigadier argument type for warps a player is allowed to manage (own warps, or all for OP).
+pub struct ManagedWarpNameArgument {
+    cache: Arc<PositionCache>,
+}
+
+impl ManagedWarpNameArgument {
+    pub fn new(cache: Arc<PositionCache>) -> Self {
+        Self { cache }
+    }
+}
+
+impl CommandArgumentType for ManagedWarpNameArgument {
+    fn kind(&self) -> CommandArgumentKind {
+        CommandArgumentKind::Word
+    }
+
+    fn parse(&self, input: &str) -> Result<String, CommandArgumentError> {
+        if input.is_empty() {
+            return Err(CommandArgumentError::new(Text::literal("warp name cannot be empty")));
+        }
+        Ok(input.to_owned())
+    }
+
+    fn suggest(&self, sender: Option<&CommandSender>, prefix: &str) -> Vec<CommandSuggestion> {
+        let prefix_lower = prefix.to_ascii_lowercase();
+        let names = match sender {
+            Some(s) if s.permission() >= PermissionLevel::Gamemasters => self.cache.all_warp_names(),
+            Some(s) => self.cache.owned_warp_names(s.uuid()),
+            None => self.cache.all_warp_names(),
+        };
+        names
+            .into_iter()
+            .filter(|name| name.to_ascii_lowercase().starts_with(&prefix_lower))
+            .map(CommandSuggestion::new)
+            .collect()
+    }
+}
+
+/// Custom Brigadier argument type for shared Syncmatica placement IDs (`ask_server`).
+pub struct SyncmaticaIdArgument {
+    syncmatica: Arc<SyncmaticaModule>,
+}
+
+impl SyncmaticaIdArgument {
+    pub fn new(syncmatica: Arc<SyncmaticaModule>) -> Self {
+        Self { syncmatica }
+    }
+}
+
+impl CommandArgumentType for SyncmaticaIdArgument {
+    fn kind(&self) -> CommandArgumentKind {
+        CommandArgumentKind::Word
+    }
+
+    fn parse(&self, input: &str) -> Result<String, CommandArgumentError> {
+        if input.is_empty() {
+            return Err(CommandArgumentError::new(Text::literal("placement id cannot be empty")));
+        }
+        Ok(input.to_owned())
+    }
+
+    fn suggest(&self, _sender: Option<&CommandSender>, prefix: &str) -> Vec<CommandSuggestion> {
+        let prefix_lower = prefix.to_ascii_lowercase();
+        self.syncmatica
+            .list_placements()
+            .into_iter()
+            .map(|p| p.id)
+            .filter(|id| id.to_ascii_lowercase().starts_with(&prefix_lower))
+            .map(CommandSuggestion::new)
+            .collect()
+    }
+}
+
+/// Registers Akai's server-suggested command argument types during `Hooks::register`.
+pub fn register_command_arguments(
+    r: &mut dyn Registrar,
+    cache: Arc<PositionCache>,
+    syncmatica: Arc<SyncmaticaModule>,
+) {
+    r.register_command_argument("home_name", HomeNameArgument::new(Arc::clone(&cache)));
+    r.register_command_argument("warp_name", WarpNameArgument::new(Arc::clone(&cache)));
+    r.register_command_argument("managed_warp_name", ManagedWarpNameArgument::new(cache));
+    r.register_command_argument("syncmatica_id", SyncmaticaIdArgument::new(syncmatica));
+}
+
+pub fn register_node_commands(event: &mut RegisterNodeCommandsEvent<'_>, cfg: &AkaiConfig) {
+    // Suite admin commands are always registered so admins can inspect status and hot-reload.
     event.commands.extend([
-        // Suite admin
         Command::op("akai status", 2).with_node(&ADMIN),
         Command::op("akai reload", 2).with_node(&RELOAD),
-        Command::op("akai syncmatica list", 2).with_node(&ADMIN),
-        Command::op("akai syncmatica delete <id:word>", 2).with_node(&SYNCMATICA_DELETE_ANY),
-        // TPA
-        Command::new("tpa <player:player>").with_node(&TPA_USE),
-        Command::new("tpahere <player:player>").with_node(&TPAHERE_USE),
-        Command::new("tpaccept [player:word]").with_node(&TPACCEPT_USE),
-        Command::new("tpyes [player:word]").with_node(&TPACCEPT_USE),
-        Command::new("tpdeny [player:word]").with_node(&TPDENY_USE),
-        Command::new("tpno [player:word]").with_node(&TPDENY_USE),
-        Command::new("tpacancel [player:word]").with_node(&TPACANCEL_USE),
-        Command::new("tptoggle").with_node(&TPTOGGLE_USE),
-        // Homes
-        Command::new("home [name:word]").with_node(&HOME_TP),
-        Command::new("home tp [name:word]").with_node(&HOME_TP),
-        Command::new("home set [name:word]").with_node(&HOME_SET),
-        Command::new("home delete <name:word>").with_node(&HOME_DELETE),
-        Command::new("home list [player:word]").with_node(&HOME_LIST),
-        Command::new("sethome [name:word]").with_node(&HOME_SET),
-        Command::new("delhome <name:word>").with_node(&HOME_DELETE),
-        Command::new("homes [player:word]").with_node(&HOME_LIST),
-        // Warps
-        Command::new("warp <name:word>").with_node(&WARP_TP),
-        Command::new("warp tp <name:word>").with_node(&WARP_TP),
-        Command::new("warp set <name:word> [description:text]").with_node(&WARP_SET),
-        Command::new("warp delete <name:word>").with_node(&WARP_DELETE_OWN),
-        Command::new("warp edit <name:word> <description:text>").with_node(&WARP_EDIT_OWN),
-        Command::new("warp list").with_node(&WARP_LIST),
-        Command::new("setwarp <name:word> [description:text]").with_node(&WARP_SET),
-        Command::new("delwarp <name:word>").with_node(&WARP_DELETE_OWN),
-        Command::new("warps").with_node(&WARP_LIST),
-        // RTP & Back
-        Command::new("rtp [world:id] [player:player]").with_node(&RTP_USE),
-        Command::new("back").with_node(&BACK_USE),
-        Command::new("deathback").with_node(&BACK_DEATH),
     ]);
+
+    if cfg.syncmatica.enabled {
+        event.commands.extend([
+            Command::op("akai syncmatica list", 2).with_node(&ADMIN),
+            Command::op("akai syncmatica delete <id:akai:syncmatica_id>", 2)
+                .with_node(&SYNCMATICA_DELETE_ANY),
+        ]);
+    }
+
+    if !cfg.teleport_common.enabled {
+        return;
+    }
+
+    if cfg.tpa.enabled {
+        event.commands.extend([
+            Command::new("tpa <player:player>").with_node(&TPA_USE),
+            Command::new("tpahere <player:player>").with_node(&TPAHERE_USE),
+            Command::new("tpaccept [player:word]").with_node(&TPACCEPT_USE),
+            Command::new("tpyes [player:word]").with_node(&TPACCEPT_USE),
+            Command::new("tpdeny [player:word]").with_node(&TPDENY_USE),
+            Command::new("tpno [player:word]").with_node(&TPDENY_USE),
+            Command::new("tpacancel [player:word]").with_node(&TPACANCEL_USE),
+            Command::new("tptoggle").with_node(&TPTOGGLE_USE),
+        ]);
+    }
+
+    if cfg.home.enabled {
+        event.commands.extend([
+            Command::new("home [name:akai:home_name]").with_node(&HOME_TP),
+            Command::new("home tp [name:akai:home_name]").with_node(&HOME_TP),
+            Command::new("home set [name:word]").with_node(&HOME_SET),
+            Command::new("home delete <name:akai:home_name>").with_node(&HOME_DELETE),
+            Command::new("home list [player:word]").with_node(&HOME_LIST),
+            Command::new("sethome [name:word]").with_node(&HOME_SET),
+            Command::new("delhome <name:akai:home_name>").with_node(&HOME_DELETE),
+            Command::new("homes [player:word]").with_node(&HOME_LIST),
+        ]);
+    }
+
+    if cfg.warp.enabled {
+        event.commands.extend([
+            Command::new("warp <name:akai:warp_name>").with_node(&WARP_TP),
+            Command::new("warp tp <name:akai:warp_name>").with_node(&WARP_TP),
+            Command::new("warp set <name:word> [description:text]").with_node(&WARP_SET),
+            Command::new("warp delete <name:akai:managed_warp_name>").with_node(&WARP_DELETE_OWN),
+            Command::new("warp edit <name:akai:managed_warp_name> <description:text>")
+                .with_node(&WARP_EDIT_OWN),
+            Command::new("warp list").with_node(&WARP_LIST),
+            Command::new("setwarp <name:word> [description:text]").with_node(&WARP_SET),
+            Command::new("delwarp <name:akai:managed_warp_name>").with_node(&WARP_DELETE_OWN),
+            Command::new("warps").with_node(&WARP_LIST),
+        ]);
+    }
+
+    if cfg.rtp.enabled {
+        event
+            .commands
+            .push(Command::new("rtp [world:id] [player:player]").with_node(&RTP_USE));
+    }
+
+    if cfg.teleport_common.enable_back {
+        event.commands.extend([
+            Command::new("back").with_node(&BACK_USE),
+            Command::new("deathback").with_node(&BACK_DEATH),
+        ]);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -156,7 +348,8 @@ pub fn run_mod_command(
                 .command
                 .argument("id")
                 .and_then(|val| match val {
-                    CommandArgumentValue::String(s) => Some(s.clone()),
+                    CommandArgumentValue::String(s)
+                    | CommandArgumentValue::Custom { value: s, .. } => Some(s.clone()),
                     _ => None,
                 })
         } else {
@@ -173,16 +366,37 @@ pub fn run_mod_command(
             if let Some(full_id) = matched {
                 let deleted = syncmatica.delete_placement(fb.0, &full_id);
                 let msg = if deleted {
-                    text::success(prefix, i18n::fmt("commands.syncmatica_deleted", &[("id", &full_id)]))
+                    text::success(
+                        prefix,
+                        i18n::fmt_for_source(
+                            event.source,
+                            "commands.syncmatica_deleted",
+                            &[("id", &full_id)],
+                        ),
+                    )
                 } else {
-                    text::error(prefix, i18n::fmt("commands.syncmatica_delete_failed", &[("id", &full_id)]))
+                    text::error(
+                        prefix,
+                        i18n::fmt_for_source(
+                            event.source,
+                            "commands.syncmatica_delete_failed",
+                            &[("id", &full_id)],
+                        ),
+                    )
                 };
                 send_source_feedback(&mut fb, event.source, msg);
             } else {
                 send_source_feedback(
                     &mut fb,
                     event.source,
-                    text::error(prefix, i18n::fmt("commands.syncmatica_not_found", &[("target", target)])),
+                    text::error(
+                        prefix,
+                        i18n::fmt_for_source(
+                            event.source,
+                            "commands.syncmatica_not_found",
+                            &[("target", target)],
+                        ),
+                    ),
                 );
             }
             event.cancelled = true;
@@ -227,7 +441,10 @@ pub fn run_mod_command(
     let Some(db) = db else {
         let _ = caller.tell(
             host,
-            text::error(prefix, &i18n::get("common.db_uninitialized")),
+            text::error(
+                prefix,
+                &i18n::get_for_player(caller.uuid(), "common.db_uninitialized"),
+            ),
         );
         event.cancelled = true;
         return Flow::Cancel;
@@ -259,7 +476,7 @@ pub fn execute_akai_subcommand(
         send_source_feedback(
             feedback,
             source,
-            text::error(prefix, &i18n::get("commands.no_permission")),
+            text::error(prefix, &i18n::get_for_source(source, "commands.no_permission")),
         );
         return;
     }
@@ -275,18 +492,23 @@ pub fn execute_akai_subcommand(
         "status" => {
             let schema = db
                 .and_then(|d| d.schema_version().ok())
-                .map_or_else(|| i18n::get("common.uninitialized"), |v| format!("v{v}"));
+                .map_or_else(
+                    || i18n::get_for_source(source, "common.uninitialized"),
+                    |v| format!("v{v}"),
+                );
             let warp_count = cache.all_warp_names().len().to_string();
             let sync_count = syncmatica.placement_count().to_string();
-            let summary = i18n::fmt(
+            let summary = i18n::fmt_for_source(
+                source,
                 "commands.status_summary",
                 &[
                     ("qs", on_off(cfg.quick_shulker.enabled)),
                     ("qv", on_off(cfg.quick_villager.enabled)),
-                    ("tpa", on_off(cfg.tpa.enabled)),
-                    ("home", on_off(cfg.home.enabled)),
-                    ("warp", on_off(cfg.warp.enabled)),
-                    ("rtp", on_off(cfg.rtp.enabled)),
+                    ("tpa", on_off(cfg.teleport_common.enabled && cfg.tpa.enabled)),
+                    ("home", on_off(cfg.teleport_common.enabled && cfg.home.enabled)),
+                    ("warp", on_off(cfg.teleport_common.enabled && cfg.warp.enabled)),
+                    ("rtp", on_off(cfg.teleport_common.enabled && cfg.rtp.enabled)),
+                    ("info", on_off(cfg.info.enabled)),
                     ("servux", on_off(cfg.servux.enabled)),
                     ("syncmatica", on_off(cfg.syncmatica.enabled)),
                     ("schema", &schema),
@@ -301,7 +523,10 @@ pub fn execute_akai_subcommand(
                 send_source_feedback(
                     feedback,
                     source,
-                    text::error(prefix, &i18n::get("commands.config_uninitialized")),
+                    text::error(
+                        prefix,
+                        &i18n::get_for_source(source, "commands.config_uninitialized"),
+                    ),
                 );
                 return;
             };
@@ -313,14 +538,24 @@ pub fn execute_akai_subcommand(
                     send_source_feedback(
                         feedback,
                         source,
-                        text::success(prefix, &i18n::get("commands.reload_success")),
+                        text::success(
+                            prefix,
+                            &i18n::get_for_source(source, "commands.reload_success"),
+                        ),
                     );
                 }
                 Err(err) => {
                     send_source_feedback(
                         feedback,
                         source,
-                        text::error(prefix, i18n::fmt("commands.reload_failed", &[("err", &err)])),
+                        text::error(
+                            prefix,
+                            i18n::fmt_for_source(
+                                source,
+                                "commands.reload_failed",
+                                &[("err", &err)],
+                            ),
+                        ),
                     );
                 }
             }
@@ -328,14 +563,28 @@ pub fn execute_akai_subcommand(
         "syncmatica" if sub2.as_deref() == Some("list") => {
             let list = syncmatica.list_placements();
             if list.is_empty() {
-                send_source_feedback(feedback, source, text::info(prefix, &i18n::get("commands.syncmatica_empty")));
+                send_source_feedback(
+                    feedback,
+                    source,
+                    text::info(
+                        prefix,
+                        &i18n::get_for_source(source, "commands.syncmatica_empty"),
+                    ),
+                );
                 return;
             }
             let count_str = list.len().to_string();
             send_source_feedback(
                 feedback,
                 source,
-                text::info(prefix, i18n::fmt("commands.syncmatica_list_header", &[("count", &count_str)])),
+                text::info(
+                    prefix,
+                    i18n::fmt_for_source(
+                        source,
+                        "commands.syncmatica_list_header",
+                        &[("count", &count_str)],
+                    ),
+                ),
             );
             for p in list.iter().take(25) {
                 let short_id: String = p.id.chars().take(8).collect();
@@ -356,10 +605,7 @@ pub fn execute_akai_subcommand(
             send_source_feedback(
                 feedback,
                 source,
-                text::warn(
-                    prefix,
-                    &i18n::get("commands.usage"),
-                ),
+                text::warn(prefix, &i18n::get_for_source(source, "commands.usage")),
             );
         }
     }
@@ -372,7 +618,11 @@ pub fn tab_complete(
     event: &mut TabCompleteEvent<'_>,
 ) {
     let [start, end] = event.range;
-    if start > end || end > event.command.len() || !event.command.is_char_boundary(start) || !event.command.is_char_boundary(end) {
+    if start > end
+        || end > event.command.len()
+        || !event.command.is_char_boundary(start)
+        || !event.command.is_char_boundary(end)
+    {
         return;
     }
 
@@ -388,7 +638,11 @@ pub fn tab_complete(
     }
 
     let root = tokens[0].as_str();
-    let candidates: Vec<String> = match (root, tokens.get(1).map(|s| s.as_str()), tokens.get(2).map(|s| s.as_str())) {
+    let candidates: Vec<String> = match (
+        root,
+        tokens.get(1).map(|s| s.as_str()),
+        tokens.get(2).map(|s| s.as_str()),
+    ) {
         ("home", None, _)
         | ("delhome", None, _)
         | ("home", Some("tp"), None)
@@ -435,14 +689,15 @@ pub fn tab_complete(
     }
 }
 
-fn collect_command_args(host: &dyn ServerHost, cmd: &CommandInvocation) -> Vec<String> {
+pub fn collect_command_args(host: &dyn ServerHost, cmd: &CommandInvocation) -> Vec<String> {
     let mut out = Vec::with_capacity(cmd.literals.len().saturating_sub(1) + cmd.arguments.len());
     for lit in cmd.literals.iter().skip(1) {
         out.push(lit.clone());
     }
     for arg in &cmd.arguments {
         match &arg.value {
-            CommandArgumentValue::String(s) => out.push(s.clone()),
+            CommandArgumentValue::String(s)
+            | CommandArgumentValue::Custom { value: s, .. } => out.push(s.clone()),
             CommandArgumentValue::Id(id) => out.push(id.to_string()),
             CommandArgumentValue::Integer(v) => out.push(v.to_string()),
             CommandArgumentValue::Number(v) => out.push(v.to_string()),

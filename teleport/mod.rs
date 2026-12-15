@@ -92,31 +92,32 @@ impl TeleportModule {
         caller: PlayerRef,
     ) {
         let prefix = &cfg.general.message_prefix;
-        if !cfg.teleport_common.enable_back {
-            let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.back.disabled")));
+        let uuid = caller.uuid();
+        if !cfg.teleport_common.enabled || !cfg.teleport_common.enable_back {
+            let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.back.disabled")));
             return;
         }
         if !permissions::has_perm(host, caller, &BACK_USE)
             || !permissions::has_perm(host, caller, &BACK_PREVIOUS)
         {
-            let _ = caller.tell(host, text::error(prefix, &i18n::get("common.no_permission")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "common.no_permission")));
             return;
         }
-        let pos = match db.get_last_position(caller.uuid()) {
+        let pos = match db.get_last_position(uuid) {
             Ok(Some(p)) => p,
             Ok(None) => {
-                let _ = caller.tell(host, text::warn(prefix, &i18n::get("teleport.back.no_previous")));
+                let _ = caller.tell(host, text::warn(prefix, &i18n::get_for_player(uuid, "teleport.back.no_previous")));
                 return;
             }
             Err(e) => {
-                let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
+                let _ = caller.tell(host, text::error(prefix, i18n::fmt_for_player(uuid, "teleport.back.db_error", &[("err", &e)])));
                 return;
             }
         };
         if is_world_restricted(&pos.world, &cfg.teleport_common.back_restricted_worlds) {
             let _ = caller.tell(
                 host,
-                text::error(prefix, &i18n::get("teleport.back.restricted_dimension")),
+                text::error(prefix, &i18n::get_for_player(uuid, "teleport.back.restricted_dimension")),
             );
             return;
         }
@@ -131,7 +132,7 @@ impl TeleportModule {
             cfg.teleport_common.back_cooldown_seconds,
             &BYPASS_CD_ALL,
             true,
-            i18n::get("teleport.back.returned"),
+            i18n::get_for_player(uuid, "teleport.back.returned"),
         );
     }
 
@@ -145,13 +146,21 @@ impl TeleportModule {
         cmd_name: &str,
         args: &[&str],
     ) -> bool {
+        let uuid = caller.uuid();
+        if !cfg.teleport_common.enabled {
+            let _ = caller.tell(
+                host,
+                text::error(&cfg.general.message_prefix, &i18n::get_for_player(uuid, "teleport.disabled_all")),
+            );
+            return true;
+        }
         match cmd_name {
             "tpa" => {
                 if let Some(&target) = args.first() {
                     self.tpa
                         .cmd_tpa(host, db, cfg, caller, target, TpaDirection::ToTarget);
                 } else {
-                    let _ = caller.tell(host, text::warn(&cfg.general.message_prefix, &i18n::get("teleport.usage.tpa")));
+                    let _ = caller.tell(host, text::warn(&cfg.general.message_prefix, &i18n::get_for_player(uuid, "teleport.usage.tpa")));
                 }
                 true
             }
@@ -160,7 +169,7 @@ impl TeleportModule {
                     self.tpa
                         .cmd_tpa(host, db, cfg, caller, target, TpaDirection::SummonHere);
                 } else {
-                    let _ = caller.tell(host, text::warn(&cfg.general.message_prefix, &i18n::get("teleport.usage.tpahere")));
+                    let _ = caller.tell(host, text::warn(&cfg.general.message_prefix, &i18n::get_for_player(uuid, "teleport.usage.tpahere")));
                 }
                 true
             }
@@ -192,7 +201,7 @@ impl TeleportModule {
                 if let Some(&name) = args.first() {
                     homes::handle_delhome(host, db, cache, cfg, caller, name);
                 } else {
-                    let _ = caller.tell(host, text::warn(&cfg.general.message_prefix, &i18n::get("teleport.usage.delhome")));
+                    let _ = caller.tell(host, text::warn(&cfg.general.message_prefix, &i18n::get_for_player(uuid, "teleport.usage.delhome")));
                 }
                 true
             }
@@ -211,7 +220,7 @@ impl TeleportModule {
                 } else {
                     let _ = caller.tell(
                         host,
-                        text::warn(&cfg.general.message_prefix, &i18n::get("teleport.usage.setwarp")),
+                        text::warn(&cfg.general.message_prefix, &i18n::get_for_player(uuid, "teleport.usage.setwarp")),
                     );
                 }
                 true
@@ -220,7 +229,7 @@ impl TeleportModule {
                 if let Some(&name) = args.first() {
                     warps::handle_delwarp(host, db, cache, cfg, caller, name);
                 } else {
-                    let _ = caller.tell(host, text::warn(&cfg.general.message_prefix, &i18n::get("teleport.usage.delwarp")));
+                    let _ = caller.tell(host, text::warn(&cfg.general.message_prefix, &i18n::get_for_player(uuid, "teleport.usage.delwarp")));
                 }
                 true
             }

@@ -12,8 +12,36 @@ path = "src/lib.rs"
 crate-type = ["rlib"]
 
 [[test]]
-name = "integration_e2e"
-path = "scripts/tests/integration_e2e.rs"
+name = "e2e_config_i18n"
+path = "scripts/tests/e2e_config_i18n.rs"
+
+[[test]]
+name = "e2e_commands"
+path = "scripts/tests/e2e_commands.rs"
+
+[[test]]
+name = "e2e_quick_shulker"
+path = "scripts/tests/e2e_quick_shulker.rs"
+
+[[test]]
+name = "e2e_quick_villager"
+path = "scripts/tests/e2e_quick_villager.rs"
+
+[[test]]
+name = "e2e_teleport"
+path = "scripts/tests/e2e_teleport.rs"
+
+[[test]]
+name = "e2e_info"
+path = "scripts/tests/e2e_info.rs"
+
+[[test]]
+name = "e2e_servux"
+path = "scripts/tests/e2e_servux.rs"
+
+[[test]]
+name = "e2e_syncmatica"
+path = "scripts/tests/e2e_syncmatica.rs"
 
 [dependencies]
 horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }

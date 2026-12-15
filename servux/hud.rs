@@ -449,7 +449,7 @@ pub fn encode_mob_cap_entry(
         let cap = if limit_vals[idx] < 0 {
             -1
         } else {
-            ((limit_vals[idx] * spawnable_chunks) / 289).clamp(0, limit_vals[idx])
+            ((limit_vals[idx] as i64 * spawnable_chunks as i64) / 289).max(0) as i32
         };
         let mut item = Compound::new();
         set_i32(&mut item, "current", counts[idx]);

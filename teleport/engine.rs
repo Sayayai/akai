@@ -170,7 +170,7 @@ impl TeleportEngine {
         let prefix = &cfg.general.message_prefix;
         let uuid = player.uuid();
         let Some(current_pos) = capture_player_position(host, player) else {
-            let _ = player.tell(host, text::error(prefix, &i18n::get("teleport.engine.position_unavailable")));
+            let _ = player.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.engine.position_unavailable")));
             return;
         };
 
@@ -187,7 +187,7 @@ impl TeleportEngine {
         {
             let _ = player.tell(
                 host,
-                text::error(prefix, &i18n::get("teleport.engine.cross_dimension_disabled")),
+                text::error(prefix, &i18n::get_for_player(uuid, "teleport.engine.cross_dimension_disabled")),
             );
             return;
         }
@@ -200,7 +200,7 @@ impl TeleportEngine {
                         host,
                         text::warn(
                             prefix,
-                            i18n::fmt("teleport.engine.cooldown", &[("action", cooldown_action), ("secs", &secs.to_string())]),
+                            i18n::fmt_for_player(uuid, "teleport.engine.cooldown", &[("action", cooldown_action), ("secs", &secs.to_string())]),
                         ),
                     );
                     return;
@@ -254,7 +254,7 @@ impl TeleportEngine {
             host,
             text::info(
                 prefix,
-                i18n::fmt("teleport.engine.warmup", &[("secs", &warmup_secs.to_string())]),
+                i18n::fmt_for_player(uuid, "teleport.engine.warmup", &[("secs", &warmup_secs.to_string())]),
             ),
         );
     }
@@ -304,7 +304,7 @@ impl TeleportEngine {
                     host,
                     text::warn(
                         &cfg.general.message_prefix,
-                        &i18n::get("teleport.engine.cancelled_damage"),
+                        &i18n::get_for_player(uuid, "teleport.engine.cancelled_damage"),
                     ),
                 );
                 continue;
@@ -329,7 +329,7 @@ impl TeleportEngine {
                         host,
                         text::warn(
                             &cfg.general.message_prefix,
-                            &i18n::get("teleport.engine.cancelled_move"),
+                            &i18n::get_for_player(uuid, "teleport.engine.cancelled_move"),
                         ),
                     );
                     continue;
@@ -380,11 +380,11 @@ impl TeleportEngine {
             TeleportTarget::Position(p) => p.clone(),
             TeleportTarget::Player(t_uuid) => {
                 let Some(tp) = host.player(*t_uuid) else {
-                    let _ = player.tell(host, text::error(prefix, &i18n::get("teleport.engine.target_offline")));
+                    let _ = player.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.engine.target_offline")));
                     return false;
                 };
                 let Some(pos) = capture_player_position(host, tp) else {
-                    let _ = player.tell(host, text::error(prefix, &i18n::get("teleport.engine.target_position_unavailable")));
+                    let _ = player.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.engine.target_position_unavailable")));
                     return false;
                 };
                 pos
@@ -398,7 +398,7 @@ impl TeleportEngine {
         {
             let _ = player.tell(
                 host,
-                text::error(prefix, &i18n::get("teleport.engine.cross_dimension_disabled")),
+                text::error(prefix, &i18n::get_for_player(uuid, "teleport.engine.cross_dimension_disabled")),
             );
             return false;
         }
@@ -417,7 +417,7 @@ impl TeleportEngine {
         };
 
         if !ok {
-            let _ = player.tell(host, text::error(prefix, &i18n::get("teleport.engine.teleport_failed")));
+            let _ = player.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.engine.teleport_failed")));
             return false;
         }
 

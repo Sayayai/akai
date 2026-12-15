@@ -1,4 +1,4 @@
-use crate::util::i18n::{self, is_zh};
+use crate::util::i18n;
 use mod_api::{PlayerRef, ServerHost};
 
 use crate::config::AkaiConfig;
@@ -10,7 +10,7 @@ use crate::permissions::{
 use crate::util::text;
 
 use super::engine::{TeleportEngine, TeleportTarget, capture_player_position};
-use super::homes::validate_point_name;
+use super::homes::validate_point_name_for_player;
 
 pub fn handle_setwarp(
     host: &mut dyn ServerHost,
@@ -22,15 +22,16 @@ pub fn handle_setwarp(
     description: Option<&str>,
 ) {
     let prefix = &cfg.general.message_prefix;
+    let uuid = caller.uuid();
     if !cfg.warp.enabled {
-        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.warp.disabled")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.warp.disabled")));
         return;
     }
     if !permissions::has_perm(host, caller, &WARP_SET) {
-        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.warp.no_create_permission")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.warp.no_create_permission")));
         return;
     }
-    if let Err(reason) = validate_point_name(name, cfg.warp.max_name_length, cfg.warp.restrict_names) {
+    if let Err(reason) = validate_point_name_for_player(uuid, name, cfg.warp.max_name_length, cfg.warp.restrict_names) {
         let _ = caller.tell(host, text::error(prefix, reason));
         return;
     }
@@ -41,18 +42,18 @@ pub fn handle_setwarp(
             host,
             text::error(
                 prefix,
-                if is_zh() {
-                    format!("地标描述不能超过 {} 个字符。", cfg.warp.max_description_length)
-                } else {
-                    format!("Warp description exceeds {} characters.", cfg.warp.max_description_length)
-                },
+                i18n::fmt_for_player(
+                    uuid,
+                    "teleport.warp.desc_too_long",
+                    &[("max", &cfg.warp.max_description_length.to_string())],
+                ),
             ),
         );
         return;
     }
 
     let Some(pos) = capture_player_position(host, caller) else {
-        let _ = caller.tell(host, text::error(prefix, &i18n::get("common.position_unavailable")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "common.position_unavailable")));
         return;
     };
     if !cfg.warp.allowed_worlds.is_empty()
@@ -64,7 +65,7 @@ pub fn handle_setwarp(
     {
         let _ = caller.tell(
             host,
-            text::error(prefix, &i18n::get("teleport.warp.restricted_dimension")),
+            text::error(prefix, &i18n::get_for_player(uuid, "teleport.warp.restricted_dimension")),
         );
         return;
     }
@@ -84,10 +85,10 @@ pub fn handle_setwarp(
         || permissions::has_perm(host, caller, &WARP_EDIT_ANY);
 
     let caller_name = caller.name(host).unwrap_or_else(|| "Player".to_string());
-    let _ = db.upsert_player(caller.uuid(), &caller_name);
+    let _ = db.upsert_player(uuid, &caller_name);
 
     match db.upsert_warp(
-        caller.uuid(),
+        uuid,
         name,
         &pos,
         description,
@@ -98,32 +99,32 @@ pub fn handle_setwarp(
     ) {
         Ok(UpsertWarpResult::Created) => {
             cache.reload_warps(db);
-            let _ = caller.tell(host, text::success(prefix, i18n::fmt("teleport.warp.created", &[("name", name)])));
+            let _ = caller.tell(host, text::success(prefix, i18n::fmt_for_player(uuid, "teleport.warp.created", &[("name", name)])));
         }
         Ok(UpsertWarpResult::Updated) => {
             cache.reload_warps(db);
-            let _ = caller.tell(host, text::success(prefix, i18n::fmt("teleport.warp.updated", &[("name", name)])));
+            let _ = caller.tell(host, text::success(prefix, i18n::fmt_for_player(uuid, "teleport.warp.updated", &[("name", name)])));
         }
         Ok(UpsertWarpResult::LimitReached { max }) => {
             let _ = caller.tell(
                 host,
-                text::warn(prefix, i18n::fmt("teleport.warp.limit_reached", &[("max", &max.to_string())])),
+                text::warn(prefix, i18n::fmt_for_player(uuid, "teleport.warp.limit_reached", &[("max", &max.to_string())])),
             );
         }
         Ok(UpsertWarpResult::AlreadyExists) => {
             let _ = caller.tell(
                 host,
-                text::warn(prefix, i18n::fmt("teleport.warp.already_exists", &[("name", name)])),
+                text::warn(prefix, i18n::fmt_for_player(uuid, "teleport.warp.already_exists", &[("name", name)])),
             );
         }
         Ok(UpsertWarpResult::NotOwner) => {
             let _ = caller.tell(
                 host,
-                text::error(prefix, i18n::fmt("teleport.warp.belongs_to_other", &[("name", name)])),
+                text::error(prefix, i18n::fmt_for_player(uuid, "teleport.warp.belongs_to_other", &[("name", name)])),
             );
         }
         Err(e) => {
-            let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
+            let _ = caller.tell(host, text::error(prefix, i18n::fmt_for_player(uuid, "teleport.back.db_error", &[("err", &e)])));
         }
     }
 }
@@ -137,51 +138,52 @@ pub fn handle_delwarp(
     name: &str,
 ) {
     let prefix = &cfg.general.message_prefix;
+    let uuid = caller.uuid();
     if !cfg.warp.enabled {
-        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.warp.disabled")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.warp.disabled")));
         return;
     }
     let can_delete_any = permissions::has_perm(host, caller, &WARP_DELETE_ANY);
     let can_delete_own = permissions::has_perm(host, caller, &WARP_DELETE_OWN);
     if !can_delete_any && !can_delete_own {
-        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.warp.no_delete_permission")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.warp.no_delete_permission")));
         return;
     }
 
     if name.eq_ignore_ascii_case("all") {
         if !can_delete_any {
-            let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.warp.only_admin_delete_all")));
+            let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.warp.only_admin_delete_all")));
             return;
         }
         match db.delete_all_warps() {
             Ok(n) => {
                 cache.reload_warps(db);
-                let _ = caller.tell(host, text::success(prefix, i18n::fmt("teleport.warp.deleted_all", &[("count", &n.to_string())])));
+                let _ = caller.tell(host, text::success(prefix, i18n::fmt_for_player(uuid, "teleport.warp.deleted_all", &[("count", &n.to_string())])));
             }
             Err(e) => {
-                let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
+                let _ = caller.tell(host, text::error(prefix, i18n::fmt_for_player(uuid, "teleport.back.db_error", &[("err", &e)])));
             }
         }
         return;
     }
 
     let allow_any = can_delete_any || !cfg.warp.only_creator_or_op_delete;
-    match db.delete_warp(caller.uuid(), name, allow_any, cfg.warp.case_insensitive) {
+    match db.delete_warp(uuid, name, allow_any, cfg.warp.case_insensitive) {
         Ok(DeleteWarpResult::Deleted) => {
             cache.reload_warps(db);
-            let _ = caller.tell(host, text::success(prefix, i18n::fmt("teleport.warp.deleted", &[("name", name)])));
+            let _ = caller.tell(host, text::success(prefix, i18n::fmt_for_player(uuid, "teleport.warp.deleted", &[("name", name)])));
         }
         Ok(DeleteWarpResult::NotFound) => {
-            let _ = caller.tell(host, text::warn(prefix, i18n::fmt("teleport.warp.not_found", &[("name", name)])));
+            let _ = caller.tell(host, text::warn(prefix, i18n::fmt_for_player(uuid, "teleport.warp.not_found", &[("name", name)])));
         }
         Ok(DeleteWarpResult::NotOwner) => {
             let _ = caller.tell(
                 host,
-                text::error(prefix, i18n::fmt("teleport.warp.only_creator_or_op_delete", &[("name", name)])),
+                text::error(prefix, i18n::fmt_for_player(uuid, "teleport.warp.only_creator_or_op_delete", &[("name", name)])),
             );
         }
         Err(e) => {
-            let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
+            let _ = caller.tell(host, text::error(prefix, i18n::fmt_for_player(uuid, "teleport.back.db_error", &[("err", &e)])));
         }
     }
 }
@@ -196,14 +198,15 @@ pub fn handle_edit_warp(
     description: &str,
 ) {
     let prefix = &cfg.general.message_prefix;
+    let uuid = caller.uuid();
     if !cfg.warp.enabled {
-        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.warp.disabled")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.warp.disabled")));
         return;
     }
     let can_any = permissions::has_perm(host, caller, &WARP_EDIT_ANY);
     let can_own = permissions::has_perm(host, caller, &WARP_EDIT_OWN);
     if !can_any && !can_own {
-        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.warp.no_edit_permission")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.warp.no_edit_permission")));
         return;
     }
     if description.len() > cfg.warp.max_description_length {
@@ -211,18 +214,18 @@ pub fn handle_edit_warp(
             host,
             text::error(
                 prefix,
-                if is_zh() {
-                    format!("地标描述不能超过 {} 个字符。", cfg.warp.max_description_length)
-                } else {
-                    format!("Warp description exceeds {} characters.", cfg.warp.max_description_length)
-                },
+                i18n::fmt_for_player(
+                    uuid,
+                    "teleport.warp.desc_too_long",
+                    &[("max", &cfg.warp.max_description_length.to_string())],
+                ),
             ),
         );
         return;
     }
 
     match db.update_warp_description(
-        caller.uuid(),
+        uuid,
         name,
         description,
         can_any || !cfg.warp.only_creator_or_op_delete,
@@ -232,20 +235,20 @@ pub fn handle_edit_warp(
             cache.reload_warps(db);
             let _ = caller.tell(
                 host,
-                text::success(prefix, i18n::fmt("teleport.warp.edited", &[("name", name)])),
+                text::success(prefix, i18n::fmt_for_player(uuid, "teleport.warp.edited", &[("name", name)])),
             );
         }
         Ok(DeleteWarpResult::NotFound) => {
-            let _ = caller.tell(host, text::warn(prefix, i18n::fmt("teleport.warp.not_found", &[("name", name)])));
+            let _ = caller.tell(host, text::warn(prefix, i18n::fmt_for_player(uuid, "teleport.warp.not_found", &[("name", name)])));
         }
         Ok(DeleteWarpResult::NotOwner) => {
             let _ = caller.tell(
                 host,
-                text::error(prefix, i18n::fmt("teleport.warp.only_creator_or_op_edit", &[("name", name)])),
+                text::error(prefix, i18n::fmt_for_player(uuid, "teleport.warp.only_creator_or_op_edit", &[("name", name)])),
             );
         }
         Err(e) => {
-            let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
+            let _ = caller.tell(host, text::error(prefix, i18n::fmt_for_player(uuid, "teleport.back.db_error", &[("err", &e)])));
         }
     }
 }
@@ -257,28 +260,30 @@ pub fn handle_warps_list(
     caller: PlayerRef,
 ) {
     let prefix = &cfg.general.message_prefix;
+    let uuid = caller.uuid();
     if !cfg.warp.enabled {
-        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.warp.disabled")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.warp.disabled")));
         return;
     }
     if !permissions::has_perm(host, caller, &WARP_LIST) {
-        let _ = caller.tell(host, text::error(prefix, &i18n::get("common.no_permission")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "common.no_permission")));
         return;
     }
 
     let warps = match db.list_warps() {
         Ok(list) => list,
         Err(e) => {
-            let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
+            let _ = caller.tell(host, text::error(prefix, i18n::fmt_for_player(uuid, "teleport.back.db_error", &[("err", &e)])));
             return;
         }
     };
     if warps.is_empty() {
-        let _ = caller.tell(host, text::info(prefix, &i18n::get("teleport.warp.empty")));
+        let _ = caller.tell(host, text::info(prefix, &i18n::get_for_player(uuid, "teleport.warp.empty")));
         return;
     }
 
-    let mut msg = text::prefixed(prefix, i18n::fmt("teleport.warp.list_header", &[("count", &warps.len().to_string())]), "gold");
+    let is_zh = i18n::is_player_zh(uuid);
+    let mut msg = text::prefixed(prefix, i18n::fmt_for_player(uuid, "teleport.warp.list_header", &[("count", &warps.len().to_string())]), "gold");
     for (idx, w) in warps.iter().enumerate() {
         if idx > 0 {
             msg = msg.append(text::colored(", ", "gray"));
@@ -292,7 +297,7 @@ pub fn handle_warps_list(
             &w.name,
             "aqua",
             &format!("/warp {}", w.name),
-            &if is_zh() {
+            &if is_zh {
                 format!(
                     "地标 '{}'（创建者：{} | {}：{:.0}, {:.0}, {:.0}）{}",
                     w.name, w.creator_name, w.pos.world, w.pos.x, w.pos.y, w.pos.z, desc_line
@@ -319,8 +324,9 @@ pub fn handle_warp_command(
     args: &[&str],
 ) {
     let prefix = &cfg.general.message_prefix;
+    let uuid = caller.uuid();
     if !cfg.warp.enabled {
-        let _ = caller.tell(host, text::error(prefix, &i18n::get("teleport.warp.disabled")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.warp.disabled")));
         return;
     }
 
@@ -332,7 +338,7 @@ pub fn handle_warp_command(
     let sub = args[0];
     if sub.eq_ignore_ascii_case("set") {
         if args.len() < 2 {
-            let _ = caller.tell(host, text::warn(prefix, &i18n::get("teleport.warp.usage_set")));
+            let _ = caller.tell(host, text::warn(prefix, &i18n::get_for_player(uuid, "teleport.warp.usage_set")));
             return;
         }
         let desc = (args.len() > 2).then(|| args[2..].join(" "));
@@ -341,7 +347,7 @@ pub fn handle_warp_command(
     }
     if sub.eq_ignore_ascii_case("delete") {
         if args.len() < 2 {
-            let _ = caller.tell(host, text::warn(prefix, &i18n::get("teleport.warp.usage_delete")));
+            let _ = caller.tell(host, text::warn(prefix, &i18n::get_for_player(uuid, "teleport.warp.usage_delete")));
             return;
         }
         handle_delwarp(host, db, cache, cfg, caller, args[1]);
@@ -349,7 +355,7 @@ pub fn handle_warp_command(
     }
     if sub.eq_ignore_ascii_case("edit") {
         if args.len() < 3 {
-            let _ = caller.tell(host, text::warn(prefix, &i18n::get("teleport.warp.usage_edit")));
+            let _ = caller.tell(host, text::warn(prefix, &i18n::get_for_player(uuid, "teleport.warp.usage_edit")));
             return;
         }
         let desc = args[2..].join(" ");
@@ -358,7 +364,7 @@ pub fn handle_warp_command(
     }
     if sub.eq_ignore_ascii_case("tp") {
         if args.len() < 2 {
-            let _ = caller.tell(host, text::warn(prefix, &i18n::get("teleport.warp.usage_tp")));
+            let _ = caller.tell(host, text::warn(prefix, &i18n::get_for_player(uuid, "teleport.warp.usage_tp")));
             return;
         }
         tp_to_warp(host, db, cfg, engine, caller, args[1]);
@@ -370,7 +376,7 @@ pub fn handle_warp_command(
     } else {
         let _ = caller.tell(
             host,
-            text::warn(prefix, &i18n::get("teleport.warp.usage")),
+            text::warn(prefix, &i18n::get_for_player(uuid, "teleport.warp.usage")),
         );
     }
 }
@@ -384,8 +390,9 @@ fn tp_to_warp(
     name: &str,
 ) {
     let prefix = &cfg.general.message_prefix;
+    let uuid = caller.uuid();
     if !permissions::has_perm(host, caller, &WARP_TP) {
-        let _ = caller.tell(host, text::error(prefix, &i18n::get("common.no_permission")));
+        let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "common.no_permission")));
         return;
     }
     match db.get_warp(name, cfg.warp.case_insensitive) {
@@ -400,14 +407,14 @@ fn tp_to_warp(
                 cfg.warp.cooldown_seconds,
                 &BYPASS_CD_WARP,
                 true,
-                i18n::fmt("teleport.warp.teleported", &[("name", &warp.name)]),
+                i18n::fmt_for_player(uuid, "teleport.warp.teleported", &[("name", &warp.name)]),
             );
         }
         Ok(None) => {
-            let _ = caller.tell(host, text::warn(prefix, i18n::fmt("teleport.warp.not_found", &[("name", name)])));
+            let _ = caller.tell(host, text::warn(prefix, i18n::fmt_for_player(uuid, "teleport.warp.not_found", &[("name", name)])));
         }
         Err(e) => {
-            let _ = caller.tell(host, text::error(prefix, i18n::fmt("teleport.back.db_error", &[("err", &e)])));
+            let _ = caller.tell(host, text::error(prefix, i18n::fmt_for_player(uuid, "teleport.back.db_error", &[("err", &e)])));
         }
     }
 }

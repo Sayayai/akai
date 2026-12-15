@@ -16,6 +16,7 @@ pub struct AkaiConfig {
     pub home: HomeConfig,
     pub warp: WarpConfig,
     pub rtp: RtpConfig,
+    pub info: InfoConfig,
     pub servux: ServuxConfig,
     pub syncmatica: SyncmaticaConfig,
 }
@@ -27,7 +28,6 @@ pub struct GeneralConfig {
     pub wal_mode: bool,
     pub message_prefix: String,
     pub debug: bool,
-    pub language: String,
 }
 
 impl Default for GeneralConfig {
@@ -37,7 +37,6 @@ impl Default for GeneralConfig {
             wal_mode: true,
             message_prefix: "[Akai] ".to_string(),
             debug: false,
-            language: "zh_cn".to_string(),
         }
     }
 }
@@ -149,6 +148,7 @@ impl Default for QuickVillagerConfig {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct TeleportCommonConfig {
+    pub enabled: bool,
     pub warmup_seconds: u32,
     pub cancel_on_move: bool,
     pub move_cancel_distance: f64,
@@ -165,6 +165,7 @@ pub struct TeleportCommonConfig {
 impl Default for TeleportCommonConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
             warmup_seconds: 3,
             cancel_on_move: true,
             move_cancel_distance: 0.2,
@@ -345,6 +346,30 @@ impl Default for RtpConfig {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
+pub struct InfoConfig {
+    pub enabled: bool,
+    pub update_interval_ticks: u64,
+    pub show_tps_mspt: bool,
+    pub show_mobcaps: bool,
+    pub show_online_count: bool,
+    pub header: String,
+}
+
+impl Default for InfoConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            update_interval_ticks: 20,
+            show_tps_mspt: true,
+            show_mobcaps: true,
+            show_online_count: false,
+            header: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct ServuxConfig {
     pub enabled: bool,
     pub structures_enabled: bool,
@@ -455,7 +480,7 @@ impl ConfigManager {
             default_cfg
         };
 
-        crate::util::i18n::reload_from_config(&path, &cfg.general.language);
+        crate::util::i18n::reload_overrides(&path);
         Ok(Self {
             path,
             current: RwLock::new(cfg),
@@ -464,7 +489,6 @@ impl ConfigManager {
 
     pub fn in_memory(cfg: AkaiConfig) -> Self {
         let sanitized = cfg.sanitized();
-        crate::util::i18n::set_language(&sanitized.general.language);
         Self {
             path: PathBuf::new(),
             current: RwLock::new(sanitized),
@@ -480,7 +504,7 @@ impl ConfigManager {
         let parsed: AkaiConfig = toml::from_str(&text)
             .map_err(|e| format!("failed to parse config {}: {e}", self.path.display()))?;
         let sanitized = parsed.sanitized();
-        crate::util::i18n::reload_from_config(&self.path, &sanitized.general.language);
+        crate::util::i18n::reload_overrides(&self.path);
         *self.current.write().unwrap_or_else(|e| e.into_inner()) = sanitized.clone();
         Ok(sanitized)
     }
@@ -538,6 +562,9 @@ impl AkaiConfig {
         if self.rtp.max_attempts == 0 {
             self.rtp.max_attempts = 16;
         }
+        if self.info.update_interval_ticks == 0 {
+            self.info.update_interval_ticks = 20;
+        }
         if self.servux.structures_update_interval == 0 {
             self.servux.structures_update_interval = 40;
         }
@@ -559,64 +586,233 @@ impl AkaiConfig {
     }
 }
 
-/// 将默认配置渲染为带中文注释的 TOML 文本，保持与 `AkaiConfig::default()` 完全一致的反序列化结果。
+/// 将默认配置渲染为带详细中文注释的 TOML 文本，保持与 `AkaiConfig::default()` 完全一致的反序列化结果。
 pub fn render_default_toml(cfg: &AkaiConfig) -> Result<String, String> {
     let raw = toml::to_string_pretty(cfg)
         .map_err(|e| format!("failed to serialize default config: {e}"))?;
 
-    let mut out = String::with_capacity(raw.len() + 1024);
+    let mut out = String::with_capacity(raw.len() + 4096);
     out.push_str("# =============================================================================\n");
     out.push_str("# Akai 服务端综合模组 - 统一配置文件 (config/akai.toml)\n");
     out.push_str("# 支持通过 `/akai reload` 或原版 `/reload` 热重载配置\n");
+    out.push_str("# 所有模块均可独立开关（例如可仅开启快捷盒子，关闭其他全部模块）\n");
+    out.push_str("# 玩家界面与提示文本自动跟随各自 Minecraft 客户端语言，无需手动配置语言选项\n");
     out.push_str("# 若配置文件存在语法错误，服务端会自动保留当前生效配置而不会中断运行\n");
     out.push_str("# =============================================================================\n\n");
 
+    let mut current_section = String::new();
     for line in raw.lines() {
-        let comment = match line.trim() {
-            "[general]" => Some(
-                "# 通用设置：数据库路径（SQLite WAL）、聊天前缀、调试开关与默认语言（zh_cn / en_us）",
-            ),
-            "[quick_shulker]" => Some(
-                "# 快捷盒子（QuickShulker）：手持或背包内右键打开潜影盒、末影箱与各类原版工作站",
-            ),
-            "[quick_villager]" => Some(
-                "# 快捷村民（QuickVillager）：潜行空手右键将村民/僵尸村民/流浪商人收为头颅物品并随时放置",
-            ),
-            "[quick_villager.textures]" => Some(
-                "# 快捷村民头颅皮肤纹理（已内置 Mojang 官方村民/僵尸村民/流浪商人皮肤哈希，可按需覆盖）",
-            ),
-            "[teleport_common]" => Some(
-                "# 传送通用设置：冷却/预热通用规则、移动或受击打断阈值、传送后无敌保护时间与 /back 记录",
-            ),
-            "[tpa]" => Some(
-                "# 玩家互传（/tpa、/tpahere、/tpaccept、/tpdeny、/tpacancel、/tptoggle）",
-            ),
-            "[home]" => Some(
-                "# 家系统（/home、/sethome、/delhome、/homes）：最大数量、冷却与跨维度设置",
-            ),
-            "[warp]" => Some(
-                "# 地标系统（/warp、/setwarp、/delwarp、/warps）：公开/私有地标上限与冷却",
-            ),
-            "[rtp]" => Some(
-                "# 随机传送（/rtp）：最小/最大半径、尝试次数、安全落点检查与允许维度",
-            ),
-            "[servux]" => Some(
-                "# Servux 协议支持：供 MiniHUD / Litematica / Tweakeroo 客户端同步结构、HUD、实体与投影数据",
-            ),
-            "[syncmatica]" => Some(
-                "# Syncmatica 协议支持：服务端共享投影存储目录、单文件/单人配额与修改/删除权限",
-            ),
-            _ => None,
-        };
-        if let Some(c) = comment {
-            out.push_str(c);
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            current_section = trimmed.to_string();
+            if let Some(section_comment) = section_comment_zh(trimmed) {
+                out.push_str(section_comment);
+                out.push('\n');
+            }
+            out.push_str(line);
             out.push('\n');
+            continue;
+        }
+
+        if let Some((key, _)) = trimmed.split_once('=') {
+            let key = key.trim();
+            if let Some(key_comment) = key_comment_zh(&current_section, key) {
+                out.push_str("# ");
+                out.push_str(key_comment);
+                out.push('\n');
+            }
         }
         out.push_str(line);
         out.push('\n');
     }
 
     Ok(out)
+}
+
+fn section_comment_zh(section: &str) -> Option<&'static str> {
+    match section {
+        "[general]" => Some(
+            "# 通用设置：SQLite 数据库路径、WAL 模式、聊天提示前缀与调试日志开关（语言自动跟随玩家客户端）",
+        ),
+        "[quick_shulker]" => Some(
+            "# 快捷盒子（QuickShulker）：手持、背包或箱子等容器内右键打开潜影盒、末影箱与各类原版工作站",
+        ),
+        "[quick_villager]" => Some(
+            "# 快捷村民（QuickVillager）：潜行空手右键将村民/僵尸村民/流浪商人收为头颅物品，交易预览自动本地化",
+        ),
+        "[quick_villager.textures]" => Some(
+            "# 快捷村民头颅皮肤纹理（已内置 Mojang 官方村民/僵尸村民/流浪商人皮肤哈希，可按需覆盖）",
+        ),
+        "[teleport_common]" => Some(
+            "# 传送套件通用设置：可一键总控关闭整个传送套件，也可配置预热、打断、无敌保护与 /back",
+        ),
+        "[tpa]" => Some(
+            "# 玩家互传（/tpa、/tpahere、/tpaccept、/tpdeny、/tpacancel、/tptoggle），可独立开关",
+        ),
+        "[home]" => Some(
+            "# 家系统（/home、/sethome、/delhome、/homes）：最大数量、冷却与允许维度，可独立开关",
+        ),
+        "[warp]" => Some(
+            "# 公开地标系统（/warp、/setwarp、/delwarp、/warps）：上限、权限与冷却，可独立开关",
+        ),
+        "[rtp]" => Some(
+            "# 随机传送（/rtp）：最小/最大半径、分布模式、安全落点黑名单与冷却，可独立开关",
+        ),
+        "[info]" => Some(
+            "# Tab 状态信息显示（info/）：在 Tab 列表底部显示 TPS、MSPT 与 Carpet 风格刷怪上限，可独立开关",
+        ),
+        "[servux]" => Some(
+            "# Servux 协议支持：供 MiniHUD / Litematica / Tweakeroo 客户端同步结构、HUD、实体与投影数据，可独立开关",
+        ),
+        "[syncmatica]" => Some(
+            "# Syncmatica 协议支持：服务端共享投影存储、文件大小与配额限制、修改/删除权限，可独立开关",
+        ),
+        _ => None,
+    }
+}
+
+fn key_comment_zh(section: &str, key: &str) -> Option<&'static str> {
+    match (section, key) {
+        ("[general]", "database_path") => Some("SQLite 数据库文件路径（相对路径默认存放于存档目录下）"),
+        ("[general]", "wal_mode") => Some("是否启用 SQLite WAL 日志模式（推荐开启以提升并发读写性能）"),
+        ("[general]", "message_prefix") => Some("Akai 聊天消息前缀"),
+        ("[general]", "debug") => Some("是否输出详细调试日志"),
+
+        ("[quick_shulker]", "enabled") => Some("【独立总开关】是否启用快捷盒子模块"),
+        ("[quick_shulker]", "right_click_in_hand") => Some("是否允许手持右键直接打开"),
+        ("[quick_shulker]", "require_sneak_in_hand") => Some("手持打开时是否必须按住潜行键"),
+        ("[quick_shulker]", "right_click_in_inventory") => Some("是否允许在背包界面内右键打开"),
+        ("[quick_shulker]", "right_click_container_shulker") => Some("是否允许在箱子/木桶/末影箱等容器界面内直接右键打开潜影盒"),
+        ("[quick_shulker]", "right_click_close") => Some("是否允许在已打开的界面中再次右键源槽位快速关闭"),
+        ("[quick_shulker]", "enable_bundling") => Some("是否允许鼠标抓起物品后右键潜影盒快速装入（收纳袋式装盒）"),
+        ("[quick_shulker]", "shulker_box") => Some("是否允许快捷打开潜影盒（含全部 17 种颜色）"),
+        ("[quick_shulker]", "ender_chest") => Some("是否允许快捷打开随身末影箱"),
+        ("[quick_shulker]", "crafting_table") => Some("是否允许快捷打开工作台"),
+        ("[quick_shulker]", "stonecutter") => Some("是否允许快捷打开切石机"),
+        ("[quick_shulker]", "loom") => Some("是否允许快捷打开织布机"),
+        ("[quick_shulker]", "anvil") => Some("是否允许快捷打开铁砧（含 12% 原版损耗机制）"),
+        ("[quick_shulker]", "grindstone") => Some("是否允许快捷打开砂轮"),
+        ("[quick_shulker]", "smithing_table") => Some("是否允许快捷打开锻造台"),
+        ("[quick_shulker]", "cartography_table") => Some("是否允许快捷打开制图台"),
+        ("[quick_shulker]", "prevent_nesting") => Some("是否禁止潜影盒套娃（防止将潜影盒放入潜影盒）"),
+        ("[quick_shulker]", "lock_source_slot") => Some("打开期间是否锁定源槽位（防止丢弃/换手刷物品）"),
+        ("[quick_shulker]", "play_sounds") => Some("打开/关闭/装盒时是否播放原版音效"),
+
+        ("[quick_villager]", "enabled") => Some("【独立总开关】是否启用快捷村民模块"),
+        ("[quick_villager]", "allow_villager") => Some("是否允许收起普通村民"),
+        ("[quick_villager]", "allow_baby_villager") => Some("是否允许收起幼年村民"),
+        ("[quick_villager]", "allow_zombie_villager") => Some("是否允许收起僵尸村民"),
+        ("[quick_villager]", "allow_wandering_trader") => Some("是否允许收起流浪商人"),
+        ("[quick_villager]", "require_sneak") => Some("收起村民时是否必须潜行"),
+        ("[quick_villager]", "require_shift_place") => Some("放出村民时是否必须潜行"),
+        ("[quick_villager]", "allow_vehicle_placement") => Some("是否允许直接右键船/矿车/骆驼将村民放进载具"),
+        ("[quick_villager]", "cooldown_seconds") => Some("收起村民的冷却时间（秒，0 为无冷却）"),
+        ("[quick_villager]", "max_pickup_distance") => Some("允许收起的最大交互距离（格）"),
+        ("[quick_villager]", "allow_named_entities") => Some("是否允许收起已命名（带命名牌）的实体"),
+        ("[quick_villager]", "allow_curing_zombie_villager") => Some("是否允许收起正在治愈倒计时中的僵尸村民"),
+        ("[quick_villager]", "inventory_full_action") => Some("背包满时的处理方式：deny（拒绝收起）或 drop（掉落在地上）"),
+        ("[quick_villager]", "consume_in_creative") => Some("创造模式下放出村民时是否消耗手中头颅物品"),
+        ("[quick_villager]", "use_head_textures") => Some("是否使用对应职业/种类的定制村民头颅纹理"),
+        ("[quick_villager]", "show_trade_lore") => Some("是否在物品提示（Lore）中显示交易预览（自动跟随客户端语言）"),
+        ("[quick_villager]", "filter_relevant_trades") => Some("图书管理员是否仅高亮预览附魔书交易"),
+        ("[quick_villager]", "max_trade_lore_lines") => Some("交易预览最多显示的行数"),
+        ("[quick_villager]", "max_nbt_bytes") => Some("单个收起实体允许的最大 NBT 字节数上限"),
+        ("[quick_villager]", "play_sounds") => Some("收起/放出村民时是否播放音效"),
+
+        ("[teleport_common]", "enabled") => Some("【传送总开关】设为 false 可一键关闭全部传送指令（TPA/家/地标/RTP/返回）"),
+        ("[teleport_common]", "warmup_seconds") => Some("传送预热等待时间（秒，0 为立即传送）"),
+        ("[teleport_common]", "cancel_on_move") => Some("预热期间移动是否打断传送"),
+        ("[teleport_common]", "move_cancel_distance") => Some("触发移动打断的距离阈值（格）"),
+        ("[teleport_common]", "cancel_on_damage") => Some("预热期间受到伤害是否打断传送"),
+        ("[teleport_common]", "invulnerability_seconds") => Some("传送完成后的短暂无敌保护时间（秒）"),
+        ("[teleport_common]", "allow_cross_dimension") => Some("是否允许跨维度传送"),
+        ("[teleport_common]", "ops_bypass_rules") => Some("OP 管理员是否默认绕过冷却、预热与跨维限制"),
+        ("[teleport_common]", "enable_back") => Some("【独立开关】是否启用 /back 返回上一个位置功能"),
+        ("[teleport_common]", "back_on_death") => Some("玩家死亡时是否自动记录死亡点供 /back 返回"),
+        ("[teleport_common]", "back_cooldown_seconds") => Some("/back 指令冷却时间（秒）"),
+        ("[teleport_common]", "back_restricted_worlds") => Some("禁止 /back 返回的受限维度列表"),
+
+        ("[tpa]", "enabled") => Some("【独立开关】是否启用玩家互传（TPA）功能"),
+        ("[tpa]", "request_timeout_seconds") => Some("传送请求的过期时间（秒）"),
+        ("[tpa]", "cooldown_seconds") => Some("TPA 传送冷却时间（秒）"),
+        ("[tpa]", "strict_tpahere") => Some("/tpahere 是否启用严格校验"),
+        ("[tpa]", "strict_tpa") => Some("/tpa 是否启用严格校验"),
+        ("[tpa]", "max_pending_per_player") => Some("每名玩家最多同时保留的待处理传送请求数量"),
+
+        ("[home]", "enabled") => Some("【独立开关】是否启用家（Home）功能"),
+        ("[home]", "max_homes") => Some("默认每名玩家最多可设置的家数量"),
+        ("[home]", "allowed_worlds") => Some("允许设置家的维度白名单（留空则不限制）"),
+        ("[home]", "cooldown_seconds") => Some("传送回家冷却时间（秒）"),
+        ("[home]", "overwrite_existing") => Some("同名家已存在时是否允许覆盖更新位置"),
+        ("[home]", "case_insensitive") => Some("家名称是否忽略大小写"),
+        ("[home]", "restrict_names") => Some("是否限制名称仅允许字母、数字、下划线和连字符"),
+        ("[home]", "max_name_length") => Some("家名称最大长度"),
+
+        ("[warp]", "enabled") => Some("【独立开关】是否启用公开地标（Warp）功能"),
+        ("[warp]", "allow_player_create") => Some("是否允许普通玩家创建公开地标"),
+        ("[warp]", "max_warps_per_player") => Some("每名玩家默认最多可创建的公开地标数量"),
+        ("[warp]", "allowed_worlds") => Some("允许创建地标的维度白名单（留空则不限制）"),
+        ("[warp]", "cooldown_seconds") => Some("地标传送冷却时间（秒）"),
+        ("[warp]", "only_creator_or_op_delete") => Some("是否仅允许地标创建者或管理员删除/覆盖地标"),
+        ("[warp]", "overwrite_existing") => Some("同名地标已存在时是否允许覆盖更新"),
+        ("[warp]", "case_insensitive") => Some("地标名称是否忽略大小写"),
+        ("[warp]", "restrict_names") => Some("是否限制地标名称仅允许字母、数字、下划线和连字符"),
+        ("[warp]", "max_name_length") => Some("地标名称最大长度"),
+        ("[warp]", "max_description_length") => Some("地标描述最大长度"),
+
+        ("[rtp]", "enabled") => Some("【独立开关】是否启用随机传送（RTP）功能"),
+        ("[rtp]", "allowed_worlds") => Some("允许随机传送的维度列表"),
+        ("[rtp]", "min_radius") => Some("随机传送最小半径（格）"),
+        ("[rtp]", "max_radius") => Some("随机传送最大半径（格）"),
+        ("[rtp]", "distribution") => Some("坐标采样分布：uniform_area（等面积均匀）或 normal（正态分布）"),
+        ("[rtp]", "normal_mean") => Some("正态分布均值（0.0 ~ 1.0）"),
+        ("[rtp]", "normal_std_dev") => Some("正态分布标准差"),
+        ("[rtp]", "max_attempts") => Some("单次随机传送寻找安全落点的最大尝试次数"),
+        ("[rtp]", "cooldown_seconds") => Some("随机传送冷却时间（秒）"),
+        ("[rtp]", "blacklisted_blocks") => Some("禁止作为落点的危险方块黑名单"),
+        ("[rtp]", "blacklisted_biomes") => Some("禁止作为落点的生物群系黑名单"),
+
+        ("[info]", "enabled") => Some("【独立总开关】是否启用 Tab 列表状态信息显示（info/ 模块）"),
+        ("[info]", "update_interval_ticks") => Some("Tab 列表信息刷新间隔（游戏刻，20 tick = 1 秒）"),
+        ("[info]", "show_tps_mspt") => Some("是否在 Tab 底部显示 TPS 与 MSPT（动态颜色指示）"),
+        ("[info]", "show_mobcaps") => Some("是否在 Tab 底部显示当前维度的 8 类生物刷怪上限（Carpet 风格）"),
+        ("[info]", "show_online_count") => Some("是否在 Tab 底部额外显示在线人数与延迟信息"),
+        ("[info]", "header") => Some("自定义 Tab 列表顶部标题文本（留空则不显示顶部标题）"),
+
+        ("[servux]", "enabled") => Some("【独立总开关】是否启用 Servux 协议支持（MiniHUD / Litematica / Tweakeroo）"),
+        ("[servux]", "structures_enabled") => Some("是否启用结构边界框同步（servux:structures）"),
+        ("[servux]", "structures_update_interval") => Some("结构边界框扫描更新间隔（tick）"),
+        ("[servux]", "structures_timeout") => Some("结构边界框客户端缓存超时时间（tick）"),
+        ("[servux]", "structures_blacklist") => Some("不向客户端同步的结构黑名单"),
+        ("[servux]", "structures_whitelist") => Some("结构白名单（非空时仅同步白名单内结构）"),
+        ("[servux]", "entities_enabled") => Some("是否启用实体/容器 NBT 同步（servux:entity_data）"),
+        ("[servux]", "hud_enabled") => Some("是否启用 HUD 元数据同步（servux:hud_metadata）"),
+        ("[servux]", "hud_update_interval") => Some("HUD 天气/出生点状态更新间隔（tick）"),
+        ("[servux]", "hud_share_seed") => Some("是否允许向具备权限的客户端下发世界种子"),
+        ("[servux]", "hud_loggers_enabled") => Some("是否启用 Servux 数据记录器（TPS / 刷怪上限）"),
+        ("[servux]", "hud_logger_interval") => Some("Servux 数据记录器推送间隔（tick）"),
+        ("[servux]", "hud_tps_enabled") => Some("是否允许订阅 TPS/MSPT 数据"),
+        ("[servux]", "hud_mob_caps_enabled") => Some("是否允许订阅刷怪上限数据"),
+        ("[servux]", "litematics_enabled") => Some("是否启用 Litematica 批量读取/投影同步（servux:litematics）"),
+        ("[servux]", "litematics_paste_enabled") => Some("是否允许创造模式通过 Servux 直接粘贴投影"),
+        ("[servux]", "tweaks_enabled") => Some("是否启用 Tweakeroo 服务端特性同步（servux:tweaks）"),
+        ("[servux]", "tweaks_update_interval") => Some("Tweakeroo 特性同步间隔（tick）"),
+        ("[servux]", "tweaks_stackable_shulkers") => Some("是否通知客户端开启空潜影盒可堆叠"),
+        ("[servux]", "tweaks_stackable_shulkers_max") => Some("空潜影盒最大堆叠数量（1 ~ 99）"),
+        ("[servux]", "sync_radius_padding") => Some("区块同步半径额外缓冲格数"),
+
+        ("[syncmatica]", "enabled") => Some("【独立总开关】是否启用 Syncmatica 共享投影同步协议"),
+        ("[syncmatica]", "storage_dir") => Some("共享投影 .litematic 文件存储目录"),
+        ("[syncmatica]", "max_file_size_bytes") => Some("单个共享投影文件大小上限（字节，默认 10 MiB）"),
+        ("[syncmatica]", "quota_enabled") => Some("是否启用单人累计上传配额限制"),
+        ("[syncmatica]", "quota_limit_bytes") => Some("单人共享投影累计存储配额（字节）"),
+        ("[syncmatica]", "max_placements_per_player") => Some("单名玩家最多可共享的投影放置数量"),
+        ("[syncmatica]", "max_placements_global") => Some("全服共享投影放置总数上限"),
+        ("[syncmatica]", "only_owner_or_op_delete") => Some("是否仅允许上传者或 OP 删除共享投影"),
+        ("[syncmatica]", "only_owner_or_op_modify") => Some("是否仅允许上传者或 OP 修改共享投影位置/旋转"),
+        ("[syncmatica]", "debug_packet_logging") => Some("是否输出 Syncmatica 数据包调试日志"),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -639,10 +835,33 @@ mod tests {
         assert!(generated.contains("Akai 服务端综合模组 - 统一配置文件"));
         assert!(generated.contains("快捷盒子（QuickShulker）"));
         assert!(generated.contains("快捷村民（QuickVillager）"));
+        assert!(generated.contains("Tab 状态信息显示（info/）"));
         assert!(generated.contains("Servux 协议支持"));
         assert!(generated.contains("Syncmatica 协议支持"));
+        assert!(generated.contains("【独立总开关】"));
+        assert!(!generated.contains("language ="), "language option should not be emitted");
+
         let reparsed: AkaiConfig = toml::from_str(&generated).expect("reparse generated config");
         assert_eq!(reparsed, AkaiConfig::default());
+
+        // Legacy configs containing `language = "en_us"` still parse cleanly without error.
+        let legacy: AkaiConfig = toml::from_str("[general]\nlanguage = \"en_us\"\n")
+            .expect("legacy language key should be ignored cleanly");
+        assert_eq!(legacy, AkaiConfig::default());
+
+        // Independent toggle: QuickShulker-only mode
+        fs::write(
+            &path,
+            "[quick_shulker]\nenabled = true\n[quick_villager]\nenabled = false\n[teleport_common]\nenabled = false\n[info]\nenabled = false\n[servux]\nenabled = false\n[syncmatica]\nenabled = false\n",
+        )
+        .unwrap();
+        let qs_only = mgr.reload().expect("reload quick_shulker only");
+        assert!(qs_only.quick_shulker.enabled);
+        assert!(!qs_only.quick_villager.enabled);
+        assert!(!qs_only.teleport_common.enabled);
+        assert!(!qs_only.info.enabled);
+        assert!(!qs_only.servux.enabled);
+        assert!(!qs_only.syncmatica.enabled);
 
         // Partial override picks up defaults for omitted sections.
         fs::write(

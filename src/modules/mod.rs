@@ -1,3 +1,5 @@
+#[path = "../../info/mod.rs"]
+pub mod info;
 #[path = "../../quick_shulker/mod.rs"]
 pub mod quick_shulker;
 #[path = "../../quick_villager/mod.rs"]

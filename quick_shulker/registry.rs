@@ -1,7 +1,6 @@
 use mod_api::{Host, ItemStack};
 
 use crate::config::QuickShulkerConfig;
-use crate::util::i18n;
 
 pub const ALL_SHULKER_BOX_IDS: &[&str] = &[
     "minecraft:shulker_box",
@@ -26,10 +25,10 @@ pub const ALL_SHULKER_BOX_IDS: &[&str] = &[
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QuickTarget {
     ShulkerBox {
-        title: String,
+        title_key: &'static str,
     },
     EnderChest {
-        title: &'static str,
+        title_key: &'static str,
     },
     Station {
         menu_id: &'static str,
@@ -92,13 +91,13 @@ pub fn classify_item_id(
             return None;
         }
         return Some(QuickTarget::ShulkerBox {
-            title: i18n::get("quick_shulker.title.shulker_box"),
+            title_key: "container.shulkerBox",
         });
     }
 
     match item_id {
         "minecraft:ender_chest" if cfg.ender_chest => Some(QuickTarget::EnderChest {
-            title: Box::leak(i18n::get("quick_shulker.title.ender_chest").into_boxed_str()),
+            title_key: "container.enderchest",
         }),
         "minecraft:crafting_table" if cfg.crafting_table => Some(QuickTarget::Station {
             menu_id: "minecraft:crafting",

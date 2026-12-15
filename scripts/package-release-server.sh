@@ -93,7 +93,7 @@ Akai 原生定制服务端整合包（__TAG__ / linux-__ARCH__）
 ==================================================
 
 本整合包包含 Horizon 26.3 专用服务端与预编译好的 Akai 纯服务端模组
-（快捷盒子、快捷村民含内置头颅纹理、传送套件、Servux 协议、Syncmatica 共享投影），
+（快捷盒子、快捷村民含内置头颅纹理、传送套件、Tab 信息栏、Servux 协议、Syncmatica 共享投影），
 开箱即用，目标服务器无需安装 Rust，玩家客户端无需安装任何模组。
 
 内置工具说明
@@ -125,8 +125,9 @@ Akai 原生定制服务端整合包（__TAG__ / linux-__ARCH__）
 
      ./start.sh
 
-   启动后 Akai 会自动加载，并生成中文注释配置文件 config/akai.toml（默认 zh_cn）
-   与 SQLite WAL 数据库 world/data.db。可在后台使用 /akai status 查看状态、/akai reload 热重载。
+   启动后 Akai 会自动加载，并生成全中文注释配置文件 config/akai.toml（各模块支持独立开关，
+   玩家提示与村民交易描述自动跟随玩家客户端语言）与 SQLite WAL 数据库 world/data.db。
+   可在后台使用 /akai status 查看状态、/akai reload 热重载。
 
 许可证与声明
 ------------
