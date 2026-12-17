@@ -101,10 +101,10 @@ pub fn encode_vanilla_net_nbt(compound: &Compound) -> Result<Vec<u8>, String> {
 /// Decode Vanilla Network NBT compound from wire reader, advancing cursor by exact consumed bytes.
 pub fn decode_vanilla_net_nbt(reader: &mut WireReader<'_>) -> Result<Option<Compound>, String> {
     let start = reader.pos();
-    let tail = reader.read_rest();
+    let tail = reader.remaining_slice();
     let (tag, consumed) = Tag::from_network_bytes(tail, None)
         .map_err(|e| format!("decode vanilla net NBT: {e}"))?;
-    reader.set_pos(start + consumed);
+    reader.set_pos(start.saturating_add(consumed));
     match tag {
         Tag::End => Ok(None),
         Tag::Compound(c) => Ok(Some(c)),
@@ -463,7 +463,11 @@ impl<'a> NbtSliceReader<'a> {
                 if len < 0 {
                     return Err("negative byte array length".to_string());
                 }
-                Tag::ByteArray(self.take(len as usize)?.to_vec())
+                let len = len as usize;
+                if len > MAX_NAMED_NBT_BYTES {
+                    return Err("byte array exceeds max NBT size".to_string());
+                }
+                Tag::ByteArray(self.take(len)?.to_vec())
             }
             8 => Tag::String(self.read_modified_utf8()?.as_str().into()),
             9 => {
@@ -496,9 +500,14 @@ impl<'a> NbtSliceReader<'a> {
                     return Err("negative int array length".to_string());
                 }
                 let len = len as usize;
-                let mut items = Vec::with_capacity(len.min(4096));
-                for _ in 0..len {
-                    items.push(self.read_i32()?);
+                let byte_len = len
+                    .checked_mul(4)
+                    .filter(|&b| b <= MAX_NAMED_NBT_BYTES)
+                    .ok_or_else(|| "int array exceeds max NBT size".to_string())?;
+                let raw = self.take(byte_len)?;
+                let mut items = Vec::with_capacity(len);
+                for chunk in raw.chunks_exact(4) {
+                    items.push(i32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
                 }
                 Tag::IntArray(items)
             }
@@ -508,9 +517,17 @@ impl<'a> NbtSliceReader<'a> {
                     return Err("negative long array length".to_string());
                 }
                 let len = len as usize;
-                let mut items = Vec::with_capacity(len.min(4096));
-                for _ in 0..len {
-                    items.push(self.read_i64()?);
+                let byte_len = len
+                    .checked_mul(8)
+                    .filter(|&b| b <= MAX_NAMED_NBT_BYTES)
+                    .ok_or_else(|| "long array exceeds max NBT size".to_string())?;
+                let raw = self.take(byte_len)?;
+                let mut items = Vec::with_capacity(len);
+                for chunk in raw.chunks_exact(8) {
+                    items.push(i64::from_be_bytes([
+                        chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6],
+                        chunk[7],
+                    ]));
                 }
                 Tag::LongArray(items)
             }

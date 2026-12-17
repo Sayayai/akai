@@ -75,7 +75,7 @@ impl LitematicsProvider {
         match pkt_type {
             C2S_METADATA_REQUEST => {
                 let _ = decode_vanilla_net_nbt(&mut reader)?;
-                splitter.reset_failures(uuid, CHANNEL_LITEMATICS);
+                // Do not reset failure counts on repeated metadata handshakes.
                 self.registered
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -150,6 +150,7 @@ impl LitematicsProvider {
                 self.handle_task_compound(host, player, &task_nbt, cfg, splitter)?;
             }
             C2S_TASK_CANCEL => {
+                splitter.clear_session(uuid, CHANNEL_LITEMATICS);
                 let _ = decode_servux_data_nbt(&mut reader);
             }
             _ => {}
@@ -168,13 +169,19 @@ impl LitematicsProvider {
         let Some(level) = player.level(host) else {
             return Ok(());
         };
-        if let Some(p_pos) = player.entity().position(host) {
-            let p_cx = (p_pos[0].floor() as i32).div_euclid(16);
-            let p_cz = (p_pos[2].floor() as i32).div_euclid(16);
-            let max_chunks = host.server_view_distance().unwrap_or(10).clamp(2, 32) + 2;
-            if (chunk_pos[0] - p_cx).abs() > max_chunks || (chunk_pos[1] - p_cz).abs() > max_chunks {
-                return Ok(());
-            }
+        let Some(p_pos) = player.entity().position(host) else {
+            return Ok(());
+        };
+        if !p_pos[0].is_finite() || !p_pos[2].is_finite() {
+            return Ok(());
+        }
+        let p_cx = (p_pos[0].floor() as i64).div_euclid(16);
+        let p_cz = (p_pos[2].floor() as i64).div_euclid(16);
+        let max_chunks = i64::from(host.server_view_distance().unwrap_or(10).clamp(2, 32) + 2);
+        if (i64::from(chunk_pos[0]) - p_cx).abs() > max_chunks
+            || (i64::from(chunk_pos[1]) - p_cz).abs() > max_chunks
+        {
+            return Ok(());
         }
         let Some(cref) = level.chunk_ref(host, chunk_pos) else {
             return Ok(());
@@ -184,7 +191,7 @@ impl LitematicsProvider {
         }
 
         let (world_min_y, height) = level.height(host).unwrap_or((-64, 384));
-        let world_max_y = world_min_y + height - 1;
+        let world_max_y = world_min_y.saturating_add(height).saturating_sub(1);
         let (min_y, max_y) = match y_range {
             Some((lo, hi)) => {
                 let (a, b) = (lo.min(hi), lo.max(hi));
@@ -195,15 +202,30 @@ impl LitematicsProvider {
             }
             None => (world_min_y, world_max_y),
         };
-        let min_x = chunk_pos[0] * 16;
-        let min_z = chunk_pos[1] * 16;
+        let (Some(min_x), Some(min_z)) = (chunk_pos[0].checked_mul(16), chunk_pos[1].checked_mul(16)) else {
+            return Ok(());
+        };
+        let (Some(max_x), Some(max_z)) = (min_x.checked_add(15), min_z.checked_add(15)) else {
+            return Ok(());
+        };
 
+        const MAX_BULK_ENTRIES: usize = 512;
+        let is_creative = player.is_creative(host).unwrap_or(false);
         let mut tile_list = Vec::new();
-        if let Some(bes) = level.block_entities(host, [min_x, min_y, min_z], [min_x + 15, max_y, min_z + 15]) {
-            for be_at in bes {
+        if let Some(bes) = level.block_entities(host, [min_x, min_y, min_z], [max_x, max_y, max_z]) {
+            for be_at in bes.into_iter().take(MAX_BULK_ENTRIES) {
+                if !is_creative && matches!(
+                    be_at.id.as_str(),
+                    "minecraft:command_block" | "minecraft:structure_block" | "minecraft:jigsaw"
+                ) {
+                    continue;
+                }
                 if let Some(be_ref) = host.block_entity(level, be_at.pos)
                     && let Some(mut data) = be_ref.data(host)
                 {
+                    for secret in ["Lock", "LootTable", "LootTableSeed"] {
+                        data.remove(&secret.into());
+                    }
                     set_i32(&mut data, "x", be_at.pos[0]);
                     set_i32(&mut data, "y", be_at.pos[1]);
                     set_i32(&mut data, "z", be_at.pos[2]);
@@ -217,9 +239,12 @@ impl LitematicsProvider {
         if let Some(entities) = level.entities_in(
             host,
             [f64::from(min_x), f64::from(min_y), f64::from(min_z)],
-            [f64::from(min_x + 16), f64::from(max_y + 1), f64::from(min_z + 16)],
+            [f64::from(min_x) + 16.0, f64::from(max_y) + 1.0, f64::from(min_z) + 16.0],
         ) {
             for ent in entities {
+                if entity_list.len() >= MAX_BULK_ENTRIES {
+                    break;
+                }
                 let eid = ent.id() as i32;
                 let Some(kind_key) = ent.kind(host) else {
                     continue;
@@ -289,13 +314,38 @@ impl LitematicsProvider {
         let Some(level) = player.level(host) else {
             return Ok(());
         };
+        let Some(p_pos) = player.entity().position(host) else {
+            return self.send_task_response(host, player, &task_name, false, "Player position unavailable");
+        };
+        if !p_pos.iter().all(|v| v.is_finite()) {
+            return self.send_task_response(host, player, &task_name, false, "Invalid player position");
+        }
+        const MAX_PASTE_RANGE: f64 = 128.0;
+        let (world_min_y, world_h) = level.height(host).unwrap_or((-64, 384));
+        let world_max_y = world_min_y.saturating_add(world_h).saturating_sub(1);
+        let in_paste_range = |x: i32, y: i32, z: i32| -> bool {
+            y >= world_min_y
+                && y <= world_max_y
+                && (f64::from(x) + 0.5 - p_pos[0]).abs() <= MAX_PASTE_RANGE
+                && (f64::from(z) + 0.5 - p_pos[2]).abs() <= MAX_PASTE_RANGE
+        };
+
         let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS;
         let mut applied = 0usize;
 
         match task_name.as_str() {
             "LitematicaPaste" | "Paste" | "Fill" => {
                 if let Some(blocks) = get_list(task_nbt, "Blocks") {
-                    for entry in blocks.iter().take(MAX_PASTE_BLOCKS_PER_PACKET) {
+                    if blocks.len() > MAX_PASTE_BLOCKS_PER_PACKET {
+                        return self.send_task_response(
+                            host,
+                            player,
+                            &task_name,
+                            false,
+                            "Blocks list exceeds per-packet limit",
+                        );
+                    }
+                    for entry in blocks {
                         let Tag::Compound(b) = entry else {
                             continue;
                         };
@@ -304,6 +354,9 @@ impl LitematicsProvider {
                         else {
                             continue;
                         };
+                        if !in_paste_range(x, y, z) {
+                            continue;
+                        }
                         let state_str = get_str(b, "BlockState")
                             .or_else(|| get_str(b, "Name"))
                             .unwrap_or_default();
@@ -335,15 +388,25 @@ impl LitematicsProvider {
                     let block_str = get_str(task_nbt, "BlockState")
                         .or_else(|| get_str(task_nbt, "Block"))
                         .unwrap_or_else(|| "minecraft:air".to_string());
+                    if world_max_y < world_min_y {
+                        return self.send_task_response(host, player, &task_name, false, "Invalid world height");
+                    }
                     if let Some(state) = host.block_state_id(&block_str) {
-                        let (world_min_y, world_h) = level.height(host).unwrap_or((-64, 384));
-                        let world_max_y = world_min_y + world_h - 1;
                         let (minx, maxx) = (x1.min(x2), x1.max(x2));
                         let (miny, maxy) = (
                             y1.min(y2).clamp(world_min_y, world_max_y),
                             y1.max(y2).clamp(world_min_y, world_max_y),
                         );
                         let (minz, maxz) = (z1.min(z2), z1.max(z2));
+                        if !in_paste_range(minx, miny, minz) || !in_paste_range(maxx, maxy, maxz) {
+                            return self.send_task_response(
+                                host,
+                                player,
+                                &task_name,
+                                false,
+                                "Fill region out of allowed range",
+                            );
+                        }
                         let dx = i128::from(maxx) - i128::from(minx) + 1;
                         let dy = i128::from(maxy) - i128::from(miny) + 1;
                         let dz = i128::from(maxz) - i128::from(minz) + 1;
@@ -392,16 +455,24 @@ impl LitematicsProvider {
                         get_i32(p2, "y"),
                         get_i32(p2, "z"),
                     )
+                    && world_max_y >= world_min_y
                     && let Some(air) = host.block_state_id("minecraft:air")
                 {
-                    let (world_min_y, world_h) = level.height(host).unwrap_or((-64, 384));
-                    let world_max_y = world_min_y + world_h - 1;
                     let (minx, maxx) = (x1.min(x2), x1.max(x2));
                     let (miny, maxy) = (
                         y1.min(y2).clamp(world_min_y, world_max_y),
                         y1.max(y2).clamp(world_min_y, world_max_y),
                     );
                     let (minz, maxz) = (z1.min(z2), z1.max(z2));
+                    if !in_paste_range(minx, miny, minz) || !in_paste_range(maxx, maxy, maxz) {
+                        return self.send_task_response(
+                            host,
+                            player,
+                            &task_name,
+                            false,
+                            "Delete region out of allowed range",
+                        );
+                    }
                     let dx = i128::from(maxx) - i128::from(minx) + 1;
                     let dy = i128::from(maxy) - i128::from(miny) + 1;
                     let dz = i128::from(maxz) - i128::from(minz) + 1;
@@ -431,7 +502,15 @@ impl LitematicsProvider {
                     }
                 }
             }
-            _ => {}
+            _ => {
+                return self.send_task_response(
+                    host,
+                    player,
+                    &task_name,
+                    false,
+                    "Unknown litematics task",
+                );
+            }
         }
 
         self.send_task_response(

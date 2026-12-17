@@ -32,6 +32,7 @@ pub struct WarmupTask {
     pub cooldown_action: &'static str,
     pub cooldown_secs: u64,
     pub cooldown_bypass: &'static PermissionNode,
+    pub cooldown_owner: Option<u128>,
     pub record_back: bool,
     pub success_msg: String,
 }
@@ -55,6 +56,13 @@ impl TeleportEngine {
             .unwrap_or_else(|e| e.into_inner());
         map.retain(|_, v| *v != uuid);
         map.insert(entity_id, uuid);
+    }
+
+    pub fn has_pending_warmup(&self, uuid: u128) -> bool {
+        self.warmups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&uuid)
     }
 
     pub fn on_player_logged_out(&self, uuid: u128) {
@@ -104,7 +112,7 @@ impl TeleportEngine {
             return mod_api::Flow::Cancel;
         }
 
-        if cfg.teleport_common.cancel_on_damage {
+        if cfg.teleport_common.cancel_on_damage && !event.cancelled && event.container.new_damage() > 0.0 {
             let mut warmups = self.warmups.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(w) = warmups.get_mut(&uuid) {
                 w.damaged = true;
@@ -160,6 +168,7 @@ impl TeleportEngine {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn request_teleport(
         &self,
         host: &mut dyn ServerHost,
@@ -170,6 +179,36 @@ impl TeleportEngine {
         cooldown_action: &'static str,
         cooldown_secs: u64,
         cooldown_bypass: &'static PermissionNode,
+        record_back: bool,
+        success_msg: String,
+    ) {
+        self.request_teleport_with_cooldown_owner(
+            host,
+            db,
+            cfg,
+            player,
+            target,
+            cooldown_action,
+            cooldown_secs,
+            cooldown_bypass,
+            None,
+            record_back,
+            success_msg,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn request_teleport_with_cooldown_owner(
+        &self,
+        host: &mut dyn ServerHost,
+        db: &Database,
+        cfg: &AkaiConfig,
+        player: PlayerRef,
+        target: TeleportTarget,
+        cooldown_action: &'static str,
+        cooldown_secs: u64,
+        cooldown_bypass: &'static PermissionNode,
+        cooldown_owner: Option<u128>,
         record_back: bool,
         success_msg: String,
     ) {
@@ -205,7 +244,7 @@ impl TeleportEngine {
             return;
         }
 
-        if cooldown_secs > 0 && !is_cooldown_bypassed(host, player, cooldown_bypass) {
+        if cooldown_secs > 0 && cooldown_owner.is_none() && !is_cooldown_bypassed(host, player, cooldown_bypass) {
             match db.get_cooldown_remaining_ms(uuid, cooldown_action) {
                 Ok(ms) if ms > 0 => {
                     let secs = (ms + 999) / 1000;
@@ -239,6 +278,7 @@ impl TeleportEngine {
                 cooldown_action,
                 cooldown_secs,
                 cooldown_bypass,
+                cooldown_owner,
                 record_back,
                 &success_msg,
             );
@@ -256,6 +296,7 @@ impl TeleportEngine {
             cooldown_action,
             cooldown_secs,
             cooldown_bypass,
+            cooldown_owner,
             record_back,
             success_msg,
         };
@@ -273,19 +314,6 @@ impl TeleportEngine {
     }
 
     pub fn tick_end(&self, host: &mut dyn ServerHost, db: &Database, cfg: &AkaiConfig) {
-        // Keep entity_id -> uuid mapping synchronized cleanly.
-        {
-            let players = host.players().server_players();
-            let mut map = self
-                .entity_to_uuid
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            map.clear();
-            for p in players {
-                map.insert(p.entity().id() as i32, p.uuid());
-            }
-        }
-
         let now = Instant::now();
         {
             let mut inv = self.invuln_until.lock().unwrap_or_else(|e| e.into_inner());
@@ -359,6 +387,7 @@ impl TeleportEngine {
                     task.cooldown_action,
                     task.cooldown_secs,
                     task.cooldown_bypass,
+                    task.cooldown_owner,
                     task.record_back,
                     &task.success_msg,
                 );
@@ -382,6 +411,7 @@ impl TeleportEngine {
         cooldown_action: &'static str,
         cooldown_secs: u64,
         cooldown_bypass: &'static PermissionNode,
+        cooldown_owner: Option<u128>,
         record_back: bool,
         success_msg: &str,
     ) -> bool {
@@ -418,6 +448,20 @@ impl TeleportEngine {
             return false;
         }
 
+        if !dst.x.is_finite()
+            || !dst.y.is_finite()
+            || !dst.z.is_finite()
+            || dst.x.abs() > 29_999_984.0
+            || dst.z.abs() > 29_999_984.0
+            || !(-2048.0..=2048.0).contains(&dst.y)
+        {
+            let _ = player.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.engine.teleport_failed")));
+            return false;
+        }
+        let yaw = if dst.yaw.is_finite() { dst.yaw } else { 0.0 };
+        let pitch = if dst.pitch.is_finite() { dst.pitch } else { 0.0 };
+        let dst = SavedPosition { yaw, pitch, ..dst };
+
         let ent = player.entity();
         let _ = ent.reset_fall_distance(host);
         let ok = if same_world {
@@ -448,8 +492,14 @@ impl TeleportEngine {
             let _ = db.set_last_position(uuid, &prev);
         }
 
-        if cooldown_secs > 0 && !is_cooldown_bypassed(host, player, cooldown_bypass) {
-            let _ = db.set_cooldown(uuid, cooldown_action, cooldown_secs);
+        if cooldown_secs > 0 {
+            let cd_uuid = cooldown_owner.unwrap_or(uuid);
+            let bypassed = host
+                .player(cd_uuid)
+                .is_some_and(|p| is_cooldown_bypassed(host, p, cooldown_bypass));
+            if !bypassed {
+                let _ = db.set_cooldown(cd_uuid, cooldown_action, cooldown_secs);
+            }
         }
 
         if cfg.teleport_common.invulnerability_seconds > 0 {
@@ -475,14 +525,17 @@ pub fn capture_player_position(host: &dyn Host, player: PlayerRef) -> Option<Sav
     let world = player.dimension(host)?.to_string();
     let ent = player.entity();
     let pos = ent.position(host)?;
+    if !pos.iter().all(|v| v.is_finite()) {
+        return None;
+    }
     let rot = ent.rotation(host).unwrap_or([0.0, 0.0]);
     Some(SavedPosition {
         world,
         x: pos[0],
         y: pos[1],
         z: pos[2],
-        yaw: rot[0],
-        pitch: rot[1],
+        yaw: if rot[0].is_finite() { rot[0] } else { 0.0 },
+        pitch: if rot[1].is_finite() { rot[1] } else { 0.0 },
     })
 }
 
@@ -490,7 +543,8 @@ pub fn exceeds_move_threshold(origin: [f64; 3], current: [f64; 3], max_dist: f64
     let dx = current[0] - origin[0];
     let dy = current[1] - origin[1];
     let dz = current[2] - origin[2];
-    (dx * dx + dy * dy + dz * dz).sqrt() > max_dist
+    let dist_sq = dx * dx + dy * dy + dz * dz;
+    !(dist_sq.is_finite() && max_dist.is_finite() && max_dist >= 0.0 && dist_sq <= max_dist * max_dist)
 }
 
 pub fn is_world_restricted(world: &str, restricted: &[String]) -> bool {
@@ -516,5 +570,12 @@ mod tests {
         assert!(!exceeds_move_threshold(origin, [10.1, 64.0, -5.0], 0.2));
         assert!(exceeds_move_threshold(origin, [10.25, 64.0, -5.0], 0.2));
         assert!(exceeds_move_threshold(origin, [10.0, 64.3, -5.0], 0.2));
+    }
+
+    #[test]
+    fn move_threshold_fails_closed_on_nan_and_infinity() {
+        assert!(exceeds_move_threshold([0.0, 64.0, 0.0], [f64::NAN, 64.0, 0.0], 1.0));
+        assert!(exceeds_move_threshold([0.0, 64.0, 0.0], [f64::INFINITY, 64.0, 0.0], 1.0));
+        assert!(exceeds_move_threshold([0.0, 64.0, 0.0], [0.0, 64.0, 0.0], f64::NAN));
     }
 }

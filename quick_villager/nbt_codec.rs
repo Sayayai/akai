@@ -65,18 +65,23 @@ pub struct DecodedVillagerPayload {
 }
 
 /// Inspects live entity NBT recursively to ensure it does not contain another captured QuickVillager item.
+pub fn contains_nested_in_compound(map: &Compound, depth: usize) -> bool {
+    if depth >= 32 {
+        return true;
+    }
+    if map.contains_key(&PAYLOAD_ROOT_KEY.into()) {
+        return true;
+    }
+    map.values()
+        .any(|v| contains_nested_quick_villager(v, depth + 1))
+}
+
 pub fn contains_nested_quick_villager(tag: &Tag, depth: usize) -> bool {
     if depth >= 32 {
         return true;
     }
     match tag {
-        Tag::Compound(map) => {
-            if map.contains_key(&PAYLOAD_ROOT_KEY.into()) {
-                return true;
-            }
-            map.values()
-                .any(|v| contains_nested_quick_villager(v, depth + 1))
-        }
+        Tag::Compound(map) => contains_nested_in_compound(map, depth),
         Tag::List(items) => items
             .iter()
             .any(|v| contains_nested_quick_villager(v, depth + 1)),
@@ -138,7 +143,7 @@ pub fn encode_villager_item_core_with_lang(
     cfg: &QuickVillagerConfig,
     lang: &str,
 ) -> Result<(ItemStack, mod_api::Text, Vec<mod_api::Text>), String> {
-    if contains_nested_quick_villager(&Tag::Compound(raw_nbt.clone()), 0) {
+    if contains_nested_in_compound(raw_nbt, 0) {
         return Err(crate::util::i18n::get_for(lang, "quick_villager.nested_item_error"));
     }
 
@@ -226,20 +231,26 @@ pub fn decode_villager_item(stack: &ItemStack) -> Option<DecodedVillagerPayload>
         _ => return None,
     };
     let payload = get_compound(custom, PAYLOAD_ROOT_KEY)?;
-    let schema_version = get_i32(payload, "schema_version").unwrap_or(1);
+    let schema_version = get_i32(payload, "schema_version")?;
     if schema_version != SCHEMA_VERSION {
         return None;
     }
     let data_version = get_i32(payload, "data_version").unwrap_or(0);
     let entity_type = get_str(payload, "entity_type")?;
-    let pickup_uid = get_str(payload, "pickup_uid").unwrap_or_default();
-    let entity_nbt = get_compound(payload, "entity_nbt")?.clone();
+    let pickup_uid = get_str(payload, "pickup_uid")?;
+    if pickup_uid.is_empty() {
+        return None;
+    }
+    let raw_entity_nbt = get_compound(payload, "entity_nbt")?;
+    if contains_nested_in_compound(raw_entity_nbt, 0) {
+        return None;
+    }
     Some(DecodedVillagerPayload {
         schema_version,
         data_version,
         entity_type,
         pickup_uid,
-        entity_nbt: sanitize_entity_nbt(&entity_nbt),
+        entity_nbt: sanitize_entity_nbt(raw_entity_nbt),
     })
 }
 

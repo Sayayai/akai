@@ -197,7 +197,7 @@ def build_native_server_engine(
         src_file = akai_src / fixed
         if src_file.is_file():
             shutil.copy2(src_file, stage / fixed)
-    for sub_name in ("src", "info", "quick_shulker", "quick_villager", "servux", "syncmatica", "teleport", "lang"):
+    for sub_name in ("src", "info", "networks", "quick_shulker", "quick_villager", "servux", "syncmatica", "teleport", "lang"):
         sub_dir = akai_src / sub_name
         if sub_dir.is_dir():
             shutil.copytree(sub_dir, stage / sub_name)

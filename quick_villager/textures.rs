@@ -49,12 +49,12 @@ pub fn resolve_profile_component(
     textures: &BTreeMap<String, String>,
 ) -> Option<Compound> {
     let key_candidates = [
-        profession.map(|p| format!("{entity_type}:{p}")),
         if is_baby {
             Some(format!("{entity_type}:baby"))
         } else {
             None
         },
+        profession.map(|p| format!("{entity_type}:{p}")),
         profession.map(|p| p.strip_prefix("minecraft:").unwrap_or(p).to_string()),
         Some(entity_type.to_string()),
         Some(

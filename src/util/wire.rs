@@ -23,6 +23,10 @@ impl<'a> WireReader<'a> {
         self.buf.len().saturating_sub(self.pos)
     }
 
+    pub fn remaining_slice(&self) -> &'a [u8] {
+        &self.buf[self.pos..]
+    }
+
     pub fn read_rest(&mut self) -> &'a [u8] {
         let slice = &self.buf[self.pos..];
         self.pos = self.buf.len();

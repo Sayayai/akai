@@ -69,7 +69,7 @@ impl EntitiesProvider {
         match pkt_type {
             C2S_METADATA_REQUEST => {
                 let _ = decode_vanilla_net_nbt(&mut reader)?;
-                splitter.reset_failures(uuid, CHANNEL_ENTITIES);
+                // Do not reset failure counts on repeated metadata handshakes.
                 self.registered
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -125,7 +125,7 @@ impl EntitiesProvider {
 
 fn max_query_dist_sq(host: &dyn ServerHost) -> f64 {
     let view_dist = host.server_view_distance().unwrap_or(10).clamp(2, 32);
-    let blocks = f64::from((view_dist + 2) * 16).max(256.0);
+    let blocks = f64::from((view_dist + 2) * 16);
     blocks * blocks
 }
 
@@ -144,12 +144,16 @@ pub fn send_block_entity_nbt(
     if !level.is_loaded(host, pos) {
         return Ok(());
     }
-    if let Some(p_pos) = player.entity().position(host) {
-        let dx = p_pos[0] - (f64::from(pos[0]) + 0.5);
-        let dz = p_pos[2] - (f64::from(pos[2]) + 0.5);
-        if dx * dx + dz * dz > max_query_dist_sq(host) {
-            return Ok(());
-        }
+    let Some(p_pos) = player.entity().position(host) else {
+        return Ok(());
+    };
+    if !p_pos[0].is_finite() || !p_pos[2].is_finite() {
+        return Ok(());
+    }
+    let dx = p_pos[0] - (f64::from(pos[0]) + 0.5);
+    let dz = p_pos[2] - (f64::from(pos[2]) + 0.5);
+    if dx * dx + dz * dz > max_query_dist_sq(host) {
+        return Ok(());
     }
     let Some(be) = host.block_entity(level, pos) else {
         return Ok(());
@@ -157,13 +161,25 @@ pub fn send_block_entity_nbt(
     let Some(kind) = be.kind(host) else {
         return Ok(());
     };
+    let kind_id = kind.id(host);
+    if !player.is_creative(host).unwrap_or(false)
+        && matches!(
+            kind_id.as_str(),
+            "minecraft:command_block" | "minecraft:structure_block" | "minecraft:jigsaw"
+        )
+    {
+        return Ok(());
+    }
     let Some(mut data) = be.data(host) else {
         return Ok(());
     };
+    for secret in ["Lock", "LootTable", "LootTableSeed"] {
+        data.remove(&secret.into());
+    }
     set_i32(&mut data, "x", pos[0]);
     set_i32(&mut data, "y", pos[1]);
     set_i32(&mut data, "z", pos[2]);
-    set_str(&mut data, "id", &kind.id(host));
+    set_str(&mut data, "id", &kind_id);
 
     let _ = (split_type, splitter);
     let nbt_bytes = encode_servux_data_nbt(&data)?;
@@ -201,15 +217,23 @@ pub fn send_entity_nbt(
     if entity.level(host) != Some(req_level) {
         return Ok(());
     }
-    if let (Some(req_pos), Some(ent_pos)) = (
+    let (Some(req_pos), Some(ent_pos)) = (
         requester.entity().position(host),
         entity.position(host),
-    ) {
-        let dx = req_pos[0] - ent_pos[0];
-        let dz = req_pos[2] - ent_pos[2];
-        if dx * dx + dz * dz > max_query_dist_sq(host) {
-            return Ok(());
-        }
+    ) else {
+        return Ok(());
+    };
+    if !req_pos[0].is_finite()
+        || !req_pos[2].is_finite()
+        || !ent_pos[0].is_finite()
+        || !ent_pos[2].is_finite()
+    {
+        return Ok(());
+    }
+    let dx = req_pos[0] - ent_pos[0];
+    let dz = req_pos[2] - ent_pos[2];
+    if dx * dx + dz * dz > max_query_dist_sq(host) {
+        return Ok(());
     }
     let Some(kind) = entity.kind(host) else {
         return Ok(());
@@ -222,6 +246,12 @@ pub fn send_entity_nbt(
 
     let requester_eid = requester.entity().id() as i32;
     if kind_id == "minecraft:player" && entity_id != requester_eid {
+        if data.get(&"playerGameType".into()) == Some(&Tag::Int(3))
+            && !requester.is_spectator(host).unwrap_or(false)
+            && !requester.is_creative(host).unwrap_or(false)
+        {
+            return Ok(());
+        }
         let allow_inv = permissions::has_perm(host, requester, &SERVUX_ENTITIES_PLAYER_INV);
         let allow_ec = permissions::has_perm(host, requester, &SERVUX_ENTITIES_PLAYER_ENDER);
         sanitize_other_player_nbt(&mut data, allow_inv, allow_ec);
@@ -271,6 +301,12 @@ pub fn sanitize_other_player_nbt(data: &mut Compound, allow_inv: bool, allow_end
         "LastDeathLocation",
         "entered_nether_pos",
         "recipeBook",
+        "Pos",
+        "Motion",
+        "Rotation",
+        "active_effects",
+        "ActiveEffects",
+        "abilities",
     ] {
         data.remove(&key.into());
     }

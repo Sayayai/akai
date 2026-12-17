@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use mod_api::{
-    AddServerReloadListenersEvent, AnvilCraftPostEvent, AttackEntityEvent,
+    AddServerReloadListenersEvent, AnvilCraftPostEvent, AttackEntityEvent, BreakBlockEvent, ServerChatEvent,
     ClientInformationUpdatedEvent, ContainerClickEvent, EntityInteractEvent, FileToIdConverter, Flow,
     Hooks, Host, HostSide, Identifier, InstanceDirectory, InteractionResult, ItemTossEvent,
     LevelRandomHost, LivingDeathEvent, LivingIncomingDamageEvent, MenuClickedEvent,
@@ -23,6 +23,7 @@ use mod_api::{
 use config::{AkaiConfig, ConfigManager};
 use db::{Database, PositionCache};
 use modules::info::InfoModule;
+use modules::networks::NetworksModule;
 use modules::quick_shulker::QuickShulkerModule;
 use modules::quick_villager::QuickVillagerModule;
 use modules::servux::ServuxModule;
@@ -31,7 +32,7 @@ use modules::teleport::TeleportModule;
 
 pub struct AkaiMod {
     config: Arc<OnceLock<Arc<ConfigManager>>>,
-    db: Mutex<Option<Arc<Database>>>,
+    db: Arc<Mutex<Option<Arc<Database>>>>,
     position_cache: Arc<PositionCache>,
     quick_shulker: Arc<QuickShulkerModule>,
     quick_villager: QuickVillagerModule,
@@ -39,13 +40,14 @@ pub struct AkaiMod {
     info: InfoModule,
     servux: Arc<ServuxModule>,
     syncmatica: Arc<SyncmaticaModule>,
+    networks: Arc<NetworksModule>,
 }
 
 impl Default for AkaiMod {
     fn default() -> Self {
         Self {
             config: Arc::new(OnceLock::new()),
-            db: Mutex::new(None),
+            db: Arc::new(Mutex::new(None)),
             position_cache: Arc::new(PositionCache::new()),
             quick_shulker: Arc::new(QuickShulkerModule::new()),
             quick_villager: QuickVillagerModule::new(),
@@ -53,6 +55,7 @@ impl Default for AkaiMod {
             info: InfoModule::new(),
             servux: Arc::new(ServuxModule::new()),
             syncmatica: Arc::new(SyncmaticaModule::new()),
+            networks: Arc::new(NetworksModule::new()),
         }
     }
 }
@@ -78,11 +81,11 @@ impl AkaiMod {
         bound
     }
 
-    fn current_config(&self) -> AkaiConfig {
+    fn current_config(&self) -> Arc<AkaiConfig> {
         self.config
             .get()
             .map(|c| c.snapshot())
-            .unwrap_or_default()
+            .unwrap_or_else(|| Arc::new(AkaiConfig::default()))
     }
 
     fn db_snapshot(&self) -> Option<Arc<Database>> {
@@ -96,6 +99,9 @@ impl AkaiMod {
 
 struct AkaiConfigReloadListener {
     config: Arc<OnceLock<Arc<ConfigManager>>>,
+    db: Arc<Mutex<Option<Arc<Database>>>>,
+    position_cache: Arc<PositionCache>,
+    networks: Arc<NetworksModule>,
 }
 
 impl ServerReloadListener for AkaiConfigReloadListener {
@@ -104,12 +110,24 @@ impl ServerReloadListener for AkaiConfigReloadListener {
         _ctx: &ServerReloadContext,
     ) -> Result<Box<dyn ReloadApply>, ReloadResourceError> {
         let holder = Arc::clone(&self.config);
+        let db_holder = Arc::clone(&self.db);
+        let cache = Arc::clone(&self.position_cache);
+        let networks = Arc::clone(&self.networks);
         Ok(<dyn ReloadApply>::new(move || {
             if let Some(cfg_mgr) = holder.get() {
-                if let Err(err) = cfg_mgr.reload() {
-                    log::warn!("[akai] `/reload` preserved previous akai.toml: {err}");
-                } else {
-                    log::info!("[akai] hot-reloaded akai.toml via `/reload`");
+                match cfg_mgr.reload() {
+                    Err(err) => {
+                        log::warn!("[akai] `/reload` preserved previous akai.toml: {err}");
+                    }
+                    Ok(new_cfg) => {
+                        if let Some(db) =
+                            db_holder.lock().unwrap_or_else(|e| e.into_inner()).clone()
+                        {
+                            cache.reload_warps(&db);
+                        }
+                        networks.on_config_reloaded(&new_cfg.networks);
+                        log::info!("[akai] hot-reloaded akai.toml via `/reload`");
+                    }
                 }
             }
         }))
@@ -154,6 +172,9 @@ impl Hooks for AkaiMod {
             converter,
             Arc::new(AkaiConfigReloadListener {
                 config: Arc::clone(&self.config),
+                db: Arc::clone(&self.db),
+                position_cache: Arc::clone(&self.position_cache),
+                networks: Arc::clone(&self.networks),
             }),
         ) {
             log::warn!("[akai] failed to register config reload listener: {err}");
@@ -182,6 +203,7 @@ impl Hooks for AkaiMod {
             &self.position_cache,
             &self.teleport,
             &self.syncmatica,
+            &self.networks,
             event,
         )
     }
@@ -222,11 +244,14 @@ impl Hooks for AkaiMod {
 
         self.syncmatica
             .on_server_started(world_dir.as_deref(), &instance_dir, &cfg_mgr);
+        self.networks
+            .on_server_started(world_dir.as_deref(), &instance_dir, &cfg.networks);
     }
 
     fn server_stopping(&self, host: &mut dyn ServerHost, _event: &mut ServerStoppingEvent) {
         self.teleport.on_server_stopping(host);
         self.syncmatica.on_server_stopping();
+        self.networks.on_server_stopping();
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(db) = db {
             db.checkpoint_wal();
@@ -244,6 +269,7 @@ impl Hooks for AkaiMod {
         }
         self.info.on_tick_end(host, &cfg.info);
         self.servux.on_tick_end(host, &cfg);
+        self.networks.on_tick_end(host, &cfg.networks);
     }
 
     fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {
@@ -262,6 +288,7 @@ impl Hooks for AkaiMod {
     }
 
     fn player_respawned(&self, host: &mut dyn ServerHost, event: &mut mod_api::PlayerRespawnedEvent<'_>) {
+        self.quick_shulker.force_close_player(host, event.player);
         if let Some(player) = host.player(event.player) {
             self.teleport.engine.register_player(player.uuid(), player.entity().id() as i32);
         }
@@ -272,8 +299,11 @@ impl Hooks for AkaiMod {
         host: &mut dyn ServerHost,
         event: &mut mod_api::PlayerChangedDimensionEvent<'_>,
     ) {
+        self.quick_shulker.force_close_player(host, event.player);
         if let Some(player) = host.player(event.player) {
             self.teleport.engine.register_player(player.uuid(), player.entity().id() as i32);
+            let cfg = self.current_config();
+            self.info.on_player_changed_dimension(host, player, &cfg.info);
         }
     }
 
@@ -285,6 +315,7 @@ impl Hooks for AkaiMod {
             .on_player_logged_out(host, &self.position_cache, event.player);
         self.servux.on_player_logged_out(event.player);
         self.syncmatica.on_player_logged_out(event.player);
+        self.networks.on_player_logged_out(event.player);
     }
 
     fn right_click_item(&self, host: HostSide, event: &mut RightClickItemEvent<'_>) -> Flow {
@@ -292,6 +323,9 @@ impl Hooks for AkaiMod {
             return Flow::Continue;
         };
         let cfg = self.current_config();
+        if self.networks.on_right_click_item(server_host, event, &cfg.networks) == Flow::Cancel {
+            return Flow::Cancel;
+        }
         self.quick_shulker
             .on_right_click_item(server_host, event, &cfg.quick_shulker)
     }
@@ -301,6 +335,9 @@ impl Hooks for AkaiMod {
             return Flow::Continue;
         };
         let cfg = self.current_config();
+        if self.networks.on_right_click_block(server_host, event, &cfg.networks) == Flow::Cancel {
+            return Flow::Cancel;
+        }
         self.quick_villager.on_right_click_block(
             server_host,
             event,
@@ -324,12 +361,18 @@ impl Hooks for AkaiMod {
 
     fn menu_clicked(&self, host: &mut dyn ServerHost, event: &mut MenuClickedEvent) {
         let cfg = self.current_config();
+        if self.networks.on_menu_clicked(host, event, &cfg.networks) {
+            return;
+        }
         self.quick_shulker
             .on_menu_clicked(host, event, &cfg.quick_shulker);
     }
 
     fn menu_closed(&self, host: &mut dyn ServerHost, event: &mut MenuClosedEvent) {
         let cfg = self.current_config();
+        if self.networks.on_menu_closed(event) {
+            return;
+        }
         self.quick_shulker
             .on_menu_closed(host, event, &cfg.quick_shulker);
     }
@@ -385,6 +428,16 @@ impl Hooks for AkaiMod {
             self.teleport.on_living_death(host, event, &db, &cfg);
         }
         Flow::Continue
+    }
+
+    fn server_chat(&self, host: &mut dyn ServerHost, event: &mut ServerChatEvent<'_>) -> Flow {
+        let cfg = self.current_config();
+        self.networks.on_server_chat(host, event, &cfg.networks)
+    }
+
+    fn break_block(&self, host: &mut dyn ServerHost, event: &mut BreakBlockEvent<'_>) -> Flow {
+        let cfg = self.current_config();
+        self.networks.on_break_block(host, event, &cfg.networks)
     }
 
     fn attack_entity(&self, host: &mut dyn ServerHost, event: &mut AttackEntityEvent<'_>) -> Flow {

@@ -63,6 +63,14 @@ impl PlacementStorage {
 
         let mut placements = HashMap::with_capacity(parsed.len());
         for p in parsed {
+            if parse_uuid(&p.id).is_none() || parse_uuid(&p.hash).is_none() {
+                log::warn!(
+                    "[syncmatica] skipping corrupt placement entry with invalid UUID (id={:?}, hash={:?})",
+                    p.id,
+                    p.hash
+                );
+                continue;
+            }
             placements.insert(p.id.clone(), p);
         }
         Ok(Self { placements })

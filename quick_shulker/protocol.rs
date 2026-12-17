@@ -24,9 +24,9 @@ pub const ALL_QUICKSHULKER_CHANNELS: &[&str] = &[
 
 /// Decodes `quickshulker:open_shulker_packet` (`i32` big-endian slot index).
 pub fn decode_open_shulker(payload: &[u8]) -> Result<i32, String> {
-    if payload.len() < 4 {
+    if payload.len() != 4 {
         return Err(format!(
-            "open_shulker_packet truncated: {} bytes",
+            "open_shulker_packet invalid length: {} bytes (expected 4)",
             payload.len()
         ));
     }
@@ -37,9 +37,9 @@ pub fn decode_open_shulker(payload: &[u8]) -> Result<i32, String> {
 
 /// Decodes `quickshulker:open_container_shulker_packet` (`i32` big-endian syncId, `i32` big-endian slotId).
 pub fn decode_open_container_shulker(payload: &[u8]) -> Result<(i32, i32), String> {
-    if payload.len() < 8 {
+    if payload.len() != 8 {
         return Err(format!(
-            "open_container_shulker_packet truncated: {} bytes",
+            "open_container_shulker_packet invalid length: {} bytes (expected 8)",
             payload.len()
         ));
     }
@@ -143,13 +143,23 @@ fn handle_open_shulker(
         if !cfg.right_click_in_hand {
             return;
         }
-        let Some(selected) = player.selected_slot(host) else {
+        if cfg.require_sneak_in_hand && !player.is_secondary_use_active(host).unwrap_or(false) {
+            return;
+        }
+        let Some(selected) = player
+            .selected_slot(host)
+            .and_then(|s| u32::try_from(s).ok())
+            .filter(|s| *s < 9)
+        else {
             return;
         };
         let source = SourcePlace::PlayerInv {
             player: uuid,
-            slot: selected as u32,
+            slot: selected,
         };
+        if menus.handle_source_reclick(host, player, &source, cfg) {
+            return;
+        }
         if let Some(stack) = read_source_stack(&source, host) {
             let _ = menus.open_target(host, player, source, stack, cfg);
         }

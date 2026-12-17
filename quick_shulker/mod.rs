@@ -40,13 +40,19 @@ impl QuickShulkerModule {
         let mut handlers = r.payload_handlers();
         let mut ph = handlers.registrar("1");
         for &channel in ALL_QUICKSHULKER_CHANNELS {
-            ph.play_raw(
-                PayloadId(channel.to_string()),
+            let is_c2s = matches!(
+                channel,
+                protocol::CHANNEL_OPEN_SHULKER | protocol::CHANNEL_OPEN_CONTAINER_SHULKER
+            );
+            let handler: Option<Arc<dyn IPayloadHandler>> = if is_c2s {
                 Some(Arc::new(QuickShulkerChannelBridge {
                     module: Arc::clone(self),
                     channel,
-                })),
-            );
+                }))
+            } else {
+                None
+            };
+            ph.play_raw(PayloadId(channel.to_string()), handler);
         }
     }
 
@@ -62,7 +68,7 @@ impl QuickShulkerModule {
     fn snapshot_config(&self) -> QuickShulkerConfig {
         self.config
             .get()
-            .map(|m| m.snapshot().quick_shulker)
+            .map(|m| m.snapshot().quick_shulker.clone())
             .unwrap_or_default()
     }
 
@@ -99,7 +105,10 @@ impl QuickShulkerModule {
         let Some(player) = host.player(event.click.player) else {
             return Flow::Continue;
         };
-        if !permissions::has_perm(host, player, &QUICKSHULKER_USE) {
+        if player.is_spectator(host).unwrap_or(false)
+            || self.menus.has_any_open_window(player.uuid())
+            || !permissions::has_perm(host, player, &QUICKSHULKER_USE)
+        {
             return Flow::Continue;
         }
         if cfg.require_sneak_in_hand && !player.is_secondary_use_active(host).unwrap_or(false) {
@@ -191,6 +200,11 @@ impl QuickShulkerModule {
         cfg: &QuickShulkerConfig,
     ) -> Flow {
         self.menus.on_swap_hands(host, event, cfg)
+    }
+
+    pub fn force_close_player(&self, host: &mut dyn ServerHost, uuid: u128) {
+        self.pending_clicks.clear_player(uuid);
+        self.menus.force_close_player(host, uuid);
     }
 
     pub fn on_player_logged_out(&self, uuid: u128) {

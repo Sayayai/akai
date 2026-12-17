@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
@@ -159,65 +158,87 @@ impl Feature {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FeatureSet {
-    features: BTreeSet<Feature>,
+    bits: u16,
 }
 
 impl FeatureSet {
-    pub fn empty() -> Self {
-        Self::default()
+    const fn bit(feature: Feature) -> u16 {
+        match feature {
+            Feature::Core => 1 << 0,
+            Feature::Feature => 1 << 1,
+            Feature::Modify => 1 << 2,
+            Feature::Message => 1 << 3,
+            Feature::Quota => 1 << 4,
+            Feature::Debug => 1 << 5,
+            Feature::CoreEx => 1 << 6,
+            Feature::Version => 1 << 7,
+            Feature::DisplayName => 1 << 8,
+        }
     }
 
-    pub fn server_supported() -> Self {
-        let mut features = BTreeSet::new();
-        for f in Feature::ALL {
-            features.insert(f);
+    pub const fn empty() -> Self {
+        Self { bits: 0 }
+    }
+
+    pub const fn server_supported() -> Self {
+        Self {
+            bits: (1 << 0)
+                | (1 << 1)
+                | (1 << 2)
+                | (1 << 3)
+                | (1 << 4)
+                | (1 << 5)
+                | (1 << 6)
+                | (1 << 7)
+                | (1 << 8),
         }
-        Self { features }
     }
 
     pub fn from_version_string(version: &str) -> Option<Self> {
         let trimmed = version.trim();
         if trimmed == "0.1" || trimmed.starts_with("0.1.") {
-            let mut features = BTreeSet::new();
-            features.insert(Feature::Core);
-            Some(Self { features })
+            Some(Self {
+                bits: Self::bit(Feature::Core),
+            })
         } else {
             None
         }
     }
 
     pub fn from_wire_string(raw: &str) -> Self {
-        let mut features = BTreeSet::new();
+        let mut set = Self::empty();
         for line in raw.lines() {
             if let Some(f) = Feature::parse(line) {
-                features.insert(f);
+                set.insert(f);
             }
         }
-        Self { features }
+        set
     }
 
     pub fn to_wire_string(&self) -> String {
-        self.features
+        Feature::ALL
             .iter()
-            .map(|f| f.as_str())
+            .copied()
+            .filter(|f| self.has(*f))
+            .map(Feature::as_str)
             .collect::<Vec<_>>()
             .join("\n")
     }
 
-    pub fn intersect(&self, other: &Self) -> Self {
+    pub const fn intersect(&self, other: &Self) -> Self {
         Self {
-            features: self.features.intersection(&other.features).copied().collect(),
+            bits: self.bits & other.bits,
         }
     }
 
-    pub fn has(&self, feature: Feature) -> bool {
-        self.features.contains(&feature)
+    pub const fn has(&self, feature: Feature) -> bool {
+        (self.bits & Self::bit(feature)) != 0
     }
 
     pub fn insert(&mut self, feature: Feature) {
-        self.features.insert(feature);
+        self.bits |= Self::bit(feature);
     }
 }
 
@@ -408,8 +429,7 @@ pub fn encode_metadata(
         &placement.sub_region_data,
         features,
         w,
-    );
-    Ok(())
+    )
 }
 
 pub fn decode_metadata(
@@ -424,16 +444,16 @@ pub fn decode_metadata(
     let hash = r.read_uuid()?;
 
     let display_name = if features.has(Feature::DisplayName) {
-        r.read_utf(32_767)?
+        r.read_utf(128)?
     } else {
         file_name.clone()
     };
 
     let (owner, last_modified_by) = if features.has(Feature::CoreEx) {
         let owner_uuid = r.read_uuid()?;
-        let owner_name = r.read_utf(32_767)?;
+        let owner_name = r.read_utf(64)?;
         let mod_uuid = r.read_uuid()?;
-        let mod_name = r.read_utf(32_767)?;
+        let mod_name = r.read_utf(64)?;
         (
             PlayerIdentity {
                 uuid: crate::util::crypto::format_uuid(owner_uuid),
@@ -485,21 +505,22 @@ pub fn encode_position_data(
     sub_regions: &[SubRegionPlacement],
     features: &FeatureSet,
     w: &mut WireWriter,
-) {
+) -> Result<(), String> {
     w.write_block_pos(origin.position);
-    let _ = w.write_utf(&origin.dimension, 32_767);
+    w.write_utf(&origin.dimension, 128)?;
     w.write_i32_be(rotation.ordinal());
     w.write_i32_be(mirror.ordinal());
 
     if features.has(Feature::CoreEx) {
-        w.write_i32_be(sub_regions.len() as i32);
+        w.write_i32_be(i32::try_from(sub_regions.len()).map_err(|_| "too many sub-regions")?);
         for sub in sub_regions {
-            let _ = w.write_utf(&sub.name, 32_767);
+            w.write_utf(&sub.name, 128)?;
             w.write_block_pos(sub.position);
             w.write_i32_be(sub.rotation.ordinal());
             w.write_i32_be(sub.mirror.ordinal());
         }
     }
+    Ok(())
 }
 
 pub fn decode_position_data(
@@ -507,19 +528,23 @@ pub fn decode_position_data(
     features: &FeatureSet,
 ) -> Result<ModifyData, String> {
     let position = r.read_block_pos()?;
-    let dimension = r.read_utf(32_767)?;
+    let dimension = r.read_utf(128)?;
     let rotation = Rotation::from_ordinal(r.read_i32_be()?)?;
     let mirror = Mirror::from_ordinal(r.read_i32_be()?)?;
 
     let mut sub_region_data = Vec::new();
     if features.has(Feature::CoreEx) {
         let count = r.read_i32_be()?;
-        if count < 0 || count > 4096 {
+        if !(0..=256).contains(&count) {
             return Err(format!("invalid sub-region count {count}"));
         }
-        sub_region_data.reserve(count as usize);
-        for _ in 0..count {
-            let name = r.read_utf(32_767)?;
+        let count_usize = count as usize;
+        if count_usize > r.remaining() / 17 {
+            return Err(format!("sub-region count {count} exceeds remaining payload"));
+        }
+        sub_region_data.reserve(count_usize);
+        for _ in 0..count_usize {
+            let name = r.read_utf(128)?;
             let sub_pos = r.read_block_pos()?;
             let sub_rot = Rotation::from_ordinal(r.read_i32_be()?)?;
             let sub_mir = Mirror::from_ordinal(r.read_i32_be()?)?;
@@ -552,10 +577,45 @@ pub fn clean_file_name(raw: &str) -> Result<String, String> {
         .unwrap_or("")
         .trim_end_matches(".litematic")
         .trim();
-    if base.is_empty() || base == "." || base == ".." || base.contains("..") {
+    let cleaned: String = base
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .take(128)
+        .collect();
+    let cleaned = cleaned.trim().trim_end_matches('.').trim();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." || cleaned.contains("..") {
         return Err(format!("invalid Syncmatica filename: {raw:?}"));
     }
-    Ok(base.chars().take(128).collect())
+    let upper = cleaned.to_ascii_uppercase();
+    let stem = upper.split('.').next().unwrap_or("");
+    if matches!(
+        stem,
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    ) {
+        return Err(format!("reserved Syncmatica filename: {raw:?}"));
+    }
+    Ok(cleaned.to_string())
 }
 
 #[cfg(test)]
@@ -630,5 +690,13 @@ mod tests {
         let decoded = decode_metadata(&mut r, &features, 1, "Fallback").unwrap();
         assert_eq!(decoded, placement);
         assert_eq!(r.remaining(), 0);
+    }
+
+    #[test]
+    fn clean_file_name_blocks_windows_reserved_and_illegal_chars() {
+        assert!(clean_file_name("CON").is_err());
+        assert!(clean_file_name("nul.litematic").is_err());
+        assert!(clean_file_name("COM1.litematic").is_err());
+        assert_eq!(clean_file_name("my:base*v1?.litematic").unwrap(), "mybasev1");
     }
 }

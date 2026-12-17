@@ -240,8 +240,15 @@ impl TeleportModule {
             "rtp" => {
                 let target_world = args.first().copied();
                 let target_player_name = args.get(1).copied();
-                self.rtp
-                    .start_rtp(host, db, cfg, caller, target_world, target_player_name);
+                self.rtp.start_rtp(
+                    host,
+                    db,
+                    cfg,
+                    &self.engine,
+                    caller,
+                    target_world,
+                    target_player_name,
+                );
                 true
             }
             "back" | "deathback" => {

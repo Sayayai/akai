@@ -40,10 +40,11 @@ pub struct RtpManager {
 
 impl Default for RtpManager {
     fn default() -> Self {
+        let seed = (crate::util::crypto::random_uuid() as u64) ^ 0x5254_505F_414B_4149;
         Self {
             controller: OnceLock::new(),
             jobs: Mutex::new(HashMap::new()),
-            rng: Mutex::new(SplitMix64::new(0x5254_505F_414B_4149)),
+            rng: Mutex::new(SplitMix64::new(seed)),
         }
     }
 }
@@ -86,11 +87,13 @@ impl RtpManager {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn start_rtp(
         &self,
         host: &mut dyn ServerHost,
         db: &Database,
         cfg: &AkaiConfig,
+        engine: &TeleportEngine,
         caller: PlayerRef,
         target_world_arg: Option<&str>,
         target_player_name: Option<&str>,
@@ -132,6 +135,7 @@ impl RtpManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .contains_key(&target.uuid())
+            || engine.has_pending_warmup(target.uuid())
         {
             let _ = caller.tell(host, text::warn(prefix, &i18n::get_for_player(caller_uuid, "teleport.rtp.searching")));
             return;
@@ -143,17 +147,28 @@ impl RtpManager {
         };
 
         let target_world = match target_world_arg {
-            Some(w) if !w.eq_ignore_ascii_case(&current_dim) => {
-                if !permissions::has_perm(host, caller, &RTP_WORLD_OTHER) {
-                    let _ = caller.tell(
-                        host,
-                        text::error(prefix, &i18n::get_for_player(caller_uuid, "teleport.rtp.no_cross_dim_permission")),
-                    );
-                    return;
+            Some(w) => {
+                let norm = normalize_world_id(w);
+                if !norm.eq_ignore_ascii_case(&current_dim) {
+                    if !permissions::has_perm(host, caller, &RTP_WORLD_OTHER) {
+                        let _ = caller.tell(
+                            host,
+                            text::error(prefix, &i18n::get_for_player(caller_uuid, "teleport.rtp.no_cross_dim_permission")),
+                        );
+                        return;
+                    }
+                    if !cfg.teleport_common.allow_cross_dimension
+                        && !permissions::has_perm(host, target, &crate::permissions::BYPASS_CROSS_DIM)
+                    {
+                        let _ = caller.tell(
+                            host,
+                            text::error(prefix, &i18n::get_for_player(caller_uuid, "teleport.engine.cross_dimension_disabled")),
+                        );
+                        return;
+                    }
                 }
-                normalize_world_id(w)
+                norm
             }
-            Some(w) => normalize_world_id(w),
             None => current_dim,
         };
 
@@ -400,26 +415,33 @@ pub fn sample_xz(
     let r_min = f64::from(cfg.min_radius);
     let r_max = f64::from(cfg.max_radius.max(cfg.min_radius));
 
-    let safe_min_x = world_border[0] + BORDER_SAFE_MARGIN;
-    let safe_min_z = world_border[1] + BORDER_SAFE_MARGIN;
-    let safe_max_x = world_border[2] - BORDER_SAFE_MARGIN;
-    let safe_max_z = world_border[3] - BORDER_SAFE_MARGIN;
+    const WORLD_LIMIT: f64 = 29_999_984.0;
+    let b0 = if world_border[0].is_finite() { world_border[0].clamp(-WORLD_LIMIT, WORLD_LIMIT) } else { -WORLD_LIMIT };
+    let b1 = if world_border[1].is_finite() { world_border[1].clamp(-WORLD_LIMIT, WORLD_LIMIT) } else { -WORLD_LIMIT };
+    let b2 = if world_border[2].is_finite() { world_border[2].clamp(-WORLD_LIMIT, WORLD_LIMIT) } else { WORLD_LIMIT };
+    let b3 = if world_border[3].is_finite() { world_border[3].clamp(-WORLD_LIMIT, WORLD_LIMIT) } else { WORLD_LIMIT };
+    let safe_min_x = b0 + BORDER_SAFE_MARGIN;
+    let safe_min_z = b1 + BORDER_SAFE_MARGIN;
+    let safe_max_x = b2 - BORDER_SAFE_MARGIN;
+    let safe_max_z = b3 - BORDER_SAFE_MARGIN;
 
     let (min_x, max_x) = if safe_min_x <= safe_max_x {
         (safe_min_x, safe_max_x)
     } else {
-        let mid = (world_border[0] + world_border[2]) * 0.5;
+        let mid = ((b0 + b2) * 0.5).clamp(-WORLD_LIMIT, WORLD_LIMIT);
         (mid, mid)
     };
     let (min_z, max_z) = if safe_min_z <= safe_max_z {
         (safe_min_z, safe_max_z)
     } else {
-        let mid = (world_border[1] + world_border[3]) * 0.5;
+        let mid = ((b1 + b3) * 0.5).clamp(-WORLD_LIMIT, WORLD_LIMIT);
         (mid, mid)
     };
 
-    let cx = center[0].clamp(min_x, max_x);
-    let cz = center[1].clamp(min_z, max_z);
+    let raw_cx = if center[0].is_finite() { center[0] } else { 0.0 };
+    let raw_cz = if center[1].is_finite() { center[1] } else { 0.0 };
+    let cx = raw_cx.clamp(min_x, max_x);
+    let cz = raw_cz.clamp(min_z, max_z);
 
     let radius = if cfg.distribution.eq_ignore_ascii_case("normal") {
         let mut factor = 0.5;
@@ -466,11 +488,16 @@ fn evaluate_chunk_for_safe_spot(
     let is_nether = world.eq_ignore_ascii_case("minecraft:the_nether");
 
     for (ox, oz) in CHUNK_INSET_OFFSETS {
-        let wx = chunk_pos[0] * 16 + ox;
-        let wz = chunk_pos[1] * 16 + oz;
+        let (Some(wx), Some(wz)) = (
+            chunk_pos[0].checked_mul(16).and_then(|v| v.checked_add(ox)),
+            chunk_pos[1].checked_mul(16).and_then(|v| v.checked_add(oz)),
+        ) else {
+            continue;
+        };
         let fx = f64::from(wx) + 0.5;
         let fz = f64::from(wz) + 0.5;
-        if fx <= border[0] + 1.0
+        if !border.iter().all(|v| v.is_finite())
+            || fx <= border[0] + 1.0
             || fx >= border[2] - 1.0
             || fz <= border[1] + 1.0
             || fz >= border[3] - 1.0
@@ -567,15 +594,16 @@ fn is_column_safe(
         if level.fluid_height(host, p).unwrap_or(1.0) > 0.0 {
             return false;
         }
-        if let Some(blk) = level.block(host, p) {
-            let bid = blk.id(host);
-            if cfg
-                .blacklisted_blocks
-                .iter()
-                .any(|b| b.eq_ignore_ascii_case(&bid))
-            {
-                return false;
-            }
+        let Some(blk) = level.block(host, p) else {
+            return false;
+        };
+        let bid = blk.id(host);
+        if cfg
+            .blacklisted_blocks
+            .iter()
+            .any(|b| b.eq_ignore_ascii_case(&bid))
+        {
+            return false;
         }
     }
 
@@ -621,5 +649,19 @@ mod tests {
             let d = ((x as f64).hypot(z as f64)).round();
             assert!(d >= 49.0 && d <= 202.0);
         }
+    }
+
+    #[test]
+    fn sample_xz_sanitizes_non_finite_border_and_center() {
+        let cfg = RtpConfig::default();
+        let mut rng = SplitMix64::new(7);
+        let [x, z] = sample_xz(
+            &cfg,
+            [f64::NAN, f64::INFINITY],
+            [f64::NEG_INFINITY, f64::NAN, f64::INFINITY, f64::NAN],
+            &mut rng,
+        );
+        assert!((-29_999_984..=29_999_984).contains(&x));
+        assert!((-29_999_984..=29_999_984).contains(&z));
     }
 }

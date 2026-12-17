@@ -102,7 +102,8 @@ impl Database {
              PRAGMA busy_timeout = 5000;
              PRAGMA temp_store = MEMORY;"
         } else {
-            "PRAGMA synchronous = NORMAL;
+            "PRAGMA journal_mode = DELETE;
+             PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;
              PRAGMA busy_timeout = 5000;
              PRAGMA temp_store = MEMORY;"
@@ -247,10 +248,15 @@ impl Database {
 
     pub fn set_ignoring_tpa(&self, uuid: u128, ignoring: bool) -> Result<(), String> {
         let uuid_str = format_uuid(uuid);
+        let now = now_epoch_secs();
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
-            "UPDATE players SET ignoring_tpa = ?1 WHERE uuid = ?2",
-            params![i64::from(ignoring), uuid_str],
+            "INSERT INTO players (uuid, last_name, ignoring_tpa, updated_at)
+             VALUES (?1, '', ?2, ?3)
+             ON CONFLICT(uuid) DO UPDATE SET
+               ignoring_tpa = excluded.ignoring_tpa,
+               updated_at = excluded.updated_at",
+            params![uuid_str, i64::from(ignoring), now],
         )
         .map_err(|e| format!("set_ignoring_tpa: {e}"))?;
         Ok(())
@@ -272,11 +278,19 @@ impl Database {
 
     pub fn set_last_position(&self, uuid: u128, pos: &SavedPosition) -> Result<(), String> {
         let uuid_str = format_uuid(uuid);
+        let now = now_epoch_secs();
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
-            "UPDATE players
-             SET last_world = ?1, last_x = ?2, last_y = ?3, last_z = ?4, last_yaw = ?5, last_pitch = ?6
-             WHERE uuid = ?7",
+            "INSERT INTO players (uuid, last_name, last_world, last_x, last_y, last_z, last_yaw, last_pitch, updated_at)
+             VALUES (?7, '', ?1, ?2, ?3, ?4, ?5, ?6, ?8)
+             ON CONFLICT(uuid) DO UPDATE SET
+               last_world = excluded.last_world,
+               last_x = excluded.last_x,
+               last_y = excluded.last_y,
+               last_z = excluded.last_z,
+               last_yaw = excluded.last_yaw,
+               last_pitch = excluded.last_pitch,
+               updated_at = excluded.updated_at",
             params![
                 pos.world,
                 pos.x,
@@ -284,7 +298,8 @@ impl Database {
                 pos.z,
                 f64::from(pos.yaw),
                 f64::from(pos.pitch),
-                uuid_str
+                uuid_str,
+                now
             ],
         )
         .map_err(|e| format!("set_last_position: {e}"))?;
@@ -409,7 +424,7 @@ impl Database {
         let now = now_epoch_secs();
         let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| format!("upsert_home tx: {e}"))?;
 
         let existing_id: Option<i64> = if case_insensitive {
@@ -604,7 +619,7 @@ impl Database {
         let now = now_epoch_secs();
         let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| format!("upsert_warp tx: {e}"))?;
 
         let existing: Option<(i64, String)> = if case_insensitive {
@@ -717,7 +732,7 @@ impl Database {
         let uuid_str = format_uuid(caller_uuid);
         let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| format!("update_warp_description tx: {e}"))?;
         let existing: Option<(i64, String)> = if case_insensitive {
             tx.query_row(
@@ -762,7 +777,7 @@ impl Database {
         let uuid_str = format_uuid(caller_uuid);
         let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| format!("delete_warp tx: {e}"))?;
         let existing: Option<(i64, String)> = if case_insensitive {
             tx.query_row(
@@ -896,6 +911,13 @@ impl PositionCache {
             .get(&uuid)
             .cloned()
             .unwrap_or_default()
+    }
+
+    pub fn warp_count(&self) -> usize {
+        self.warps
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
     }
 
     pub fn all_warp_names(&self) -> Vec<String> {

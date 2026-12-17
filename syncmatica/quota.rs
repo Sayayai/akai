@@ -31,7 +31,7 @@ pub fn player_used_bytes(storage: &PlacementStorage, player_uuid: u128) -> u64 {
         .all()
         .filter(|p| p.owner.uuid == target)
         .map(|p| p.file_size_bytes)
-        .sum()
+        .fold(0u64, u64::saturating_add)
 }
 
 pub fn player_placement_count(storage: &PlacementStorage, player_uuid: u128) -> usize {
@@ -45,15 +45,28 @@ pub fn player_placement_count(storage: &PlacementStorage, player_uuid: u128) -> 
 pub fn check_can_register_placement(
     cfg: &AkaiConfig,
     storage: &PlacementStorage,
-    _placement: &ServerPlacement,
+    placement: &ServerPlacement,
     player_uuid: u128,
     bypass_quota: bool,
 ) -> Result<(), QuotaRejectReason> {
-    if storage.len() >= cfg.syncmatica.max_placements_global {
+    check_can_register_placement_with_pending(cfg, storage, placement, player_uuid, bypass_quota, 0, 0)
+}
+
+pub fn check_can_register_placement_with_pending(
+    cfg: &AkaiConfig,
+    storage: &PlacementStorage,
+    _placement: &ServerPlacement,
+    player_uuid: u128,
+    bypass_quota: bool,
+    pending_global: usize,
+    pending_player: usize,
+) -> Result<(), QuotaRejectReason> {
+    if storage.len().saturating_add(pending_global) >= cfg.syncmatica.max_placements_global {
         return Err(QuotaRejectReason::GlobalPlacementLimit);
     }
     if !bypass_quota
-        && player_placement_count(storage, player_uuid) >= cfg.syncmatica.max_placements_per_player
+        && player_placement_count(storage, player_uuid).saturating_add(pending_player)
+            >= cfg.syncmatica.max_placements_per_player
     {
         return Err(QuotaRejectReason::PlayerPlacementLimit);
     }
@@ -67,11 +80,22 @@ pub fn check_upload_bytes(
     incoming_total_bytes: u64,
     bypass_quota: bool,
 ) -> Result<(), QuotaRejectReason> {
+    check_upload_bytes_with_pending(cfg, storage, player_uuid, incoming_total_bytes, 0, bypass_quota)
+}
+
+pub fn check_upload_bytes_with_pending(
+    cfg: &AkaiConfig,
+    storage: &PlacementStorage,
+    player_uuid: u128,
+    incoming_total_bytes: u64,
+    other_pending_bytes: u64,
+    bypass_quota: bool,
+) -> Result<(), QuotaRejectReason> {
     if !bypass_quota && incoming_total_bytes > cfg.syncmatica.max_file_size_bytes {
         return Err(QuotaRejectReason::FileTooLarge);
     }
     if cfg.syncmatica.quota_enabled && !bypass_quota {
-        let already = player_used_bytes(storage, player_uuid);
+        let already = player_used_bytes(storage, player_uuid).saturating_add(other_pending_bytes);
         if already.saturating_add(incoming_total_bytes) > cfg.syncmatica.quota_limit_bytes {
             return Err(QuotaRejectReason::ByteQuotaExceeded);
         }

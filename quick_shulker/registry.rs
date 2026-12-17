@@ -39,7 +39,20 @@ pub enum QuickTarget {
 }
 
 pub fn is_shulker_box_id(item_id: &str) -> bool {
-    ALL_SHULKER_BOX_IDS.contains(&item_id)
+    let trimmed = item_id.trim();
+    let suffix = match trimmed.split_once(':') {
+        Some((ns, path)) if ns.eq_ignore_ascii_case("minecraft") => path,
+        Some(_) => return false,
+        None => trimmed,
+    };
+    if suffix.len() < "shulker_box".len()
+        || !suffix.as_bytes()[suffix.len() - "shulker_box".len()..].eq_ignore_ascii_case(b"shulker_box")
+    {
+        return false;
+    }
+    ALL_SHULKER_BOX_IDS
+        .iter()
+        .any(|&known| known["minecraft:".len()..].eq_ignore_ascii_case(suffix))
 }
 
 pub fn has_unopened_loot_table(stack: &ItemStack) -> bool {
@@ -280,5 +293,15 @@ mod tests {
         );
         assert_eq!(degraded_anvil_id("minecraft:damaged_anvil"), Some(None));
         assert_eq!(degraded_anvil_id("minecraft:stone"), None);
+    }
+
+    #[test]
+    fn shulker_id_normalizes_namespace_and_case() {
+        assert!(is_shulker_box_id("minecraft:shulker_box"));
+        assert!(is_shulker_box_id("shulker_box"));
+        assert!(is_shulker_box_id("RED_SHULKER_BOX"));
+        assert!(is_shulker_box_id("Minecraft:Blue_Shulker_Box"));
+        assert!(!is_shulker_box_id("modid:red_shulker_box"));
+        assert!(!is_shulker_box_id("minecraft:chest"));
     }
 }

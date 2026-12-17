@@ -177,7 +177,7 @@ pub fn build_lore_for_lang(
     if let Some(conv) = get_i32(entity_nbt, "ConversionTime")
         && conv > 0
     {
-        let secs = (conv / 20).to_string();
+        let secs = (conv.saturating_add(19) / 20).to_string();
         lines.push(non_italic(
             i18n::fmt_for(lang, "quick_villager.lore.curing_line", &[("secs", &secs)]),
             "green",

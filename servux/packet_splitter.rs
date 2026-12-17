@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -10,20 +11,34 @@ use crate::util::wire::{WireReader, WireWriter};
 pub const MAX_TOTAL_PER_PACKET_S2C: usize = 1_048_576;
 pub const MAX_PAYLOAD_PER_PACKET_S2C: usize = MAX_TOTAL_PER_PACKET_S2C - 5;
 pub const MAX_TOTAL_PER_PACKET_C2S: usize = 32_767;
-pub const DEFAULT_MAX_RECEIVE_SIZE_C2S: usize = 16_777_216;
+pub const DEFAULT_MAX_RECEIVE_SIZE_C2S: usize = 8_388_608;
+pub const MAX_GLOBAL_SPLIT_BYTES: usize = 64 * 1024 * 1024;
 pub const STALE_TIMEOUT: Duration = Duration::from_secs(10);
+pub const MAX_SESSION_LIFETIME: Duration = Duration::from_secs(30);
 pub const MAX_FAILURES: u8 = 2;
+
+fn varint_len(value: i32) -> usize {
+    let mut v = value as u32;
+    let mut len = 1;
+    while (v & !0x7F) != 0 {
+        v >>= 7;
+        len += 1;
+    }
+    len
+}
 
 #[derive(Debug)]
 struct ReadingSession {
     expected_size: usize,
     buf: Vec<u8>,
+    created_at: Instant,
     last_received: Instant,
 }
 
 #[derive(Default)]
 pub struct PacketSplitter {
     sessions: Mutex<HashMap<(u128, &'static str), ReadingSession>>,
+    active_sessions: AtomicUsize,
     failures: Mutex<HashMap<(u128, &'static str), u8>>,
 }
 
@@ -33,22 +48,33 @@ impl PacketSplitter {
     }
 
     pub fn clear_player(&self, uuid: u128) {
-        self.sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|(u, _), _| *u != uuid);
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        sessions.retain(|(u, _), _| *u != uuid);
+        self.active_sessions.store(sessions.len(), Ordering::Relaxed);
+        drop(sessions);
         self.failures
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|(u, _), _| *u != uuid);
     }
 
+    pub fn clear_session(&self, uuid: u128, channel: &'static str) {
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        sessions.remove(&(uuid, channel));
+        self.active_sessions.store(sessions.len(), Ordering::Relaxed);
+    }
+
     pub fn evict_stale(&self) {
+        if self.active_sessions.load(Ordering::Relaxed) == 0 {
+            return;
+        }
         let now = Instant::now();
-        self.sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|_, s| now.duration_since(s.last_received) <= STALE_TIMEOUT);
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        sessions.retain(|_, s| {
+            now.duration_since(s.last_received) <= STALE_TIMEOUT
+                && now.duration_since(s.created_at) <= MAX_SESSION_LIFETIME
+        });
+        self.active_sessions.store(sessions.len(), Ordering::Relaxed);
     }
 
     pub fn reset_failures(&self, uuid: u128, channel: &'static str) {
@@ -91,14 +117,18 @@ impl PacketSplitter {
         }
 
         let limit = payload_limit.max(64);
+        let total_i32 = i32::try_from(len).unwrap_or(i32::MAX);
+        let type_hdr = varint_len(data_packet_type);
+        let total_hdr = varint_len(total_i32);
         let mut out = Vec::new();
         let mut offset = 0;
         while offset < len {
-            let chunk_len = (len - offset).min(limit);
-            let mut w = WireWriter::with_capacity(chunk_len + 16);
+            let overhead = type_hdr + if offset == 0 { total_hdr } else { 0 };
+            let max_chunk = limit.saturating_sub(overhead).max(1);
+            let chunk_len = (len - offset).min(max_chunk);
+            let mut w = WireWriter::with_capacity(chunk_len + overhead);
             w.write_varint(data_packet_type);
             if offset == 0 {
-                let total_i32 = i32::try_from(len).unwrap_or(i32::MAX);
                 w.write_varint(total_i32);
             }
             w.write_bytes(&full_payload[offset..offset + chunk_len]);
@@ -146,27 +176,42 @@ impl PacketSplitter {
         let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
 
         if let Some(session) = guard.get_mut(&(uuid, channel)) {
-            if now.duration_since(session.last_received) > STALE_TIMEOUT {
+            if now.duration_since(session.last_received) > STALE_TIMEOUT
+                || now.duration_since(session.created_at) > MAX_SESSION_LIFETIME
+            {
                 guard.remove(&(uuid, channel));
-            } else {
-                if chunk_bytes.is_empty() {
-                    guard.remove(&(uuid, channel));
-                    return Err("received empty C2S continuation chunk".to_string());
-                }
-                session.last_received = now;
-                if session.buf.len().saturating_add(chunk_bytes.len()) > DEFAULT_MAX_RECEIVE_SIZE_C2S {
-                    guard.remove(&(uuid, channel));
-                    return Err("C2S split buffer exceeded 16 MiB".to_string());
-                }
-                session.buf.extend_from_slice(chunk_bytes);
-                if session.buf.len() >= session.expected_size {
-                    let completed_session = guard.remove(&(uuid, channel)).unwrap();
-                    let mut completed = completed_session.buf;
-                    completed.truncate(completed_session.expected_size);
-                    return Ok(Some(completed));
-                }
-                return Ok(None);
+                self.active_sessions.store(guard.len(), Ordering::Relaxed);
+                return Err("C2S split session timed out".to_string());
             }
+            if chunk_bytes.is_empty() {
+                guard.remove(&(uuid, channel));
+                self.active_sessions.store(guard.len(), Ordering::Relaxed);
+                return Err("received empty C2S continuation chunk".to_string());
+            }
+            let new_len = session.buf.len().saturating_add(chunk_bytes.len());
+            if new_len > session.expected_size || new_len > DEFAULT_MAX_RECEIVE_SIZE_C2S {
+                guard.remove(&(uuid, channel));
+                self.active_sessions.store(guard.len(), Ordering::Relaxed);
+                return Err("C2S split buffer exceeded expected or max size".to_string());
+            }
+            let global_bytes: usize = guard
+                .values()
+                .map(|s| s.buf.len())
+                .fold(0usize, usize::saturating_add);
+            if global_bytes.saturating_add(chunk_bytes.len()) > MAX_GLOBAL_SPLIT_BYTES {
+                guard.remove(&(uuid, channel));
+                self.active_sessions.store(guard.len(), Ordering::Relaxed);
+                return Err("C2S global split buffer limit exceeded".to_string());
+            }
+            let session = guard.get_mut(&(uuid, channel)).unwrap();
+            session.last_received = now;
+            session.buf.extend_from_slice(chunk_bytes);
+            if session.buf.len() == session.expected_size {
+                let completed_session = guard.remove(&(uuid, channel)).unwrap();
+                self.active_sessions.store(guard.len(), Ordering::Relaxed);
+                return Ok(Some(completed_session.buf));
+            }
+            return Ok(None);
         }
 
         // Start a new reading session: header starts with VarInt(expected_size)
@@ -180,8 +225,19 @@ impl PacketSplitter {
         if expected_size > 0 && first_slice.is_empty() {
             return Err("received split header with zero data bytes".to_string());
         }
-        if first_slice.len() >= expected_size {
-            return Ok(Some(first_slice[..expected_size].to_vec()));
+        if first_slice.len() > expected_size {
+            return Err("received split header with excess trailing bytes".to_string());
+        }
+        if first_slice.len() == expected_size {
+            return Ok(Some(first_slice.to_vec()));
+        }
+
+        let global_bytes: usize = guard
+            .values()
+            .map(|s| s.buf.len())
+            .fold(0usize, usize::saturating_add);
+        if global_bytes.saturating_add(first_slice.len()) > MAX_GLOBAL_SPLIT_BYTES {
+            return Err("C2S global split buffer limit exceeded".to_string());
         }
 
         let mut buf = Vec::with_capacity(expected_size.min(65_536));
@@ -191,9 +247,11 @@ impl PacketSplitter {
             ReadingSession {
                 expected_size,
                 buf,
+                created_at: now,
                 last_received: now,
             },
         );
+        self.active_sessions.store(guard.len(), Ordering::Relaxed);
         Ok(None)
     }
 
@@ -249,5 +307,18 @@ mod tests {
         assert!(splitter.is_blocked(1, "servux:hud_metadata"));
         splitter.clear_player(1);
         assert!(!splitter.is_blocked(1, "servux:hud_metadata"));
+    }
+
+    #[test]
+    fn encode_split_chunks_strictly_respects_packet_limit_with_headers() {
+        let payload = vec![0xABu8; 4096];
+        let chunks = PacketSplitter::encode_split_chunks(11, &payload, 128);
+        assert!(chunks.iter().all(|c| c.len() <= 128));
+
+        let splitter = PacketSplitter::new();
+        let mut oversized = WireWriter::new();
+        oversized.write_varint(2);
+        oversized.write_bytes(&[1, 2, 3, 4]);
+        assert!(splitter.receive_chunk(9, "servux:litematics", &oversized.into_bytes()).is_err());
     }
 }

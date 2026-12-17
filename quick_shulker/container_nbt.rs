@@ -3,7 +3,10 @@ use mod_api::{Compound, Host, ItemStack, Tag};
 use super::registry::is_shulker_box_id;
 
 pub const CONTAINER_COMPONENT_ID: &str = "minecraft:container";
+const CONTAINER_REMOVAL_KEY: &str = "!minecraft:container";
 pub const BUNDLE_COMPONENT_ID: &str = "minecraft:bundle_contents";
+const BLOCK_ENTITY_DATA_COMPONENT_ID: &str = "minecraft:block_entity_data";
+const CONTAINER_LOOT_COMPONENT_ID: &str = "minecraft:container_loot";
 pub const MAX_NESTING_INSPECT_DEPTH: usize = 16;
 
 /// Reads `minecraft:container` slot entries from an `ItemStack` into a fixed-length vector.
@@ -66,13 +69,11 @@ pub fn write_container_slots(
         .map(|c| c.as_nbt().clone())
         .unwrap_or_default();
 
-    let removal_key = format!("!{CONTAINER_COMPONENT_ID}");
     if entries.is_empty() {
         comps.remove(&CONTAINER_COMPONENT_ID.into());
-        comps.remove(&removal_key.as_str().into());
-        let _ = host;
+        comps.remove(&CONTAINER_REMOVAL_KEY.into());
     } else {
-        comps.remove(&removal_key.as_str().into());
+        comps.remove(&CONTAINER_REMOVAL_KEY.into());
         comps.insert(CONTAINER_COMPONENT_ID.into(), Tag::List(entries));
     }
 
@@ -90,13 +91,29 @@ pub fn is_nested_forbidden(stack: &ItemStack, host: &dyn Host, prevent_nesting: 
     if is_shulker_box_id(&item_id) {
         return true;
     }
-    // Any container block item that non-emptily carries items or bundle contents
+    // Any container block item that carries nested items, block_entity_data.Items, loot, or nested bundles
     if let Some(comps) = stack.components() {
         let nbt = comps.as_nbt();
-        if let Some(tag) = nbt.get(&CONTAINER_COMPONENT_ID.into())
-            && contains_shulker_or_deep(tag, 0)
-        {
+        if nbt.contains_key(&CONTAINER_LOOT_COMPONENT_ID.into()) {
             return true;
+        }
+        if let Some(tag) = nbt.get(&CONTAINER_COMPONENT_ID.into()) {
+            if matches!(tag, Tag::List(items) if !items.is_empty())
+                || contains_shulker_or_deep(tag, 0)
+            {
+                return true;
+            }
+        }
+        if let Some(Tag::Compound(be)) = nbt.get(&BLOCK_ENTITY_DATA_COMPONENT_ID.into()) {
+            if be.contains_key(&"LootTable".into()) {
+                return true;
+            }
+            if let Some(items) = be.get(&"Items".into())
+                && (matches!(items, Tag::List(v) if !v.is_empty())
+                    || contains_shulker_or_deep(items, 0))
+            {
+                return true;
+            }
         }
         if let Some(tag) = nbt.get(&BUNDLE_COMPONENT_ID.into())
             && contains_shulker_or_deep(tag, 0)
@@ -128,10 +145,25 @@ fn contains_shulker_or_deep(tag: &Tag, depth: usize) -> bool {
             return true;
         }
         if let Some(Tag::Compound(comps)) = item_compound.get(&"components".into()) {
+            if comps.contains_key(&CONTAINER_LOOT_COMPONENT_ID.into()) {
+                return true;
+            }
             if let Some(sub) = comps.get(&CONTAINER_COMPONENT_ID.into())
-                && contains_shulker_or_deep(sub, depth + 1)
+                && (matches!(sub, Tag::List(v) if !v.is_empty())
+                    || contains_shulker_or_deep(sub, depth + 1))
             {
                 return true;
+            }
+            if let Some(Tag::Compound(be)) = comps.get(&BLOCK_ENTITY_DATA_COMPONENT_ID.into()) {
+                if be.contains_key(&"LootTable".into()) {
+                    return true;
+                }
+                if let Some(sub) = be.get(&"Items".into())
+                    && (matches!(sub, Tag::List(v) if !v.is_empty())
+                        || contains_shulker_or_deep(sub, depth + 1))
+                {
+                    return true;
+                }
             }
             if let Some(sub) = comps.get(&BUNDLE_COMPONENT_ID.into())
                 && contains_shulker_or_deep(sub, depth + 1)

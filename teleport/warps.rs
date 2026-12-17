@@ -36,7 +36,7 @@ pub fn handle_setwarp(
         return;
     }
     if let Some(desc) = description
-        && desc.len() > cfg.warp.max_description_length
+        && desc.chars().count() > cfg.warp.max_description_length
     {
         let _ = caller.tell(
             host,
@@ -209,7 +209,7 @@ pub fn handle_edit_warp(
         let _ = caller.tell(host, text::error(prefix, &i18n::get_for_player(uuid, "teleport.warp.no_edit_permission")));
         return;
     }
-    if description.len() > cfg.warp.max_description_length {
+    if description.chars().count() > cfg.warp.max_description_length {
         let _ = caller.tell(
             host,
             text::error(

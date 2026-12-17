@@ -168,7 +168,8 @@ impl TpaManager {
                 .unwrap_or_else(|e| e.into_inner());
             let queue = guard.entry(target_uuid).or_default();
             // Deduplicate existing request from same requester so LIFO brings latest forward cleanly.
-            queue.retain(|r| r.requester != caller_uuid);
+            let now = Instant::now();
+            queue.retain(|r| r.requester != caller_uuid && now < r.expires_at);
             if queue.len() >= cfg.tpa.max_pending_per_player.max(1) {
                 queue.remove(0);
             }
@@ -271,18 +272,42 @@ impl TpaManager {
                 );
             }
             TpaDirection::SummonHere => {
-                if cfg.tpa.cooldown_seconds > 0 && !is_cooldown_bypassed(host, requester, &BYPASS_CD_TPA) {
-                    let _ = db.set_cooldown(requester.uuid(), "tpa", cfg.tpa.cooldown_seconds);
+                if cfg.tpa.cooldown_seconds > 0
+                    && !is_cooldown_bypassed(host, requester, &BYPASS_CD_TPA)
+                    && let Ok(ms) = db.get_cooldown_remaining_ms(requester.uuid(), "tpa")
+                    && ms > 0
+                {
+                    let secs = ((ms + 999) / 1000).to_string();
+                    let _ = requester.tell(
+                        host,
+                        text::warn(
+                            prefix,
+                            i18n::fmt_for_player(
+                                requester.uuid(),
+                                "teleport.tpa.cooldown",
+                                &[("secs", &secs)],
+                            ),
+                        ),
+                    );
+                    let _ = caller.tell(
+                        host,
+                        text::warn(
+                            prefix,
+                            i18n::fmt_for_player(uuid, "teleport.tpa.cooldown", &[("secs", &secs)]),
+                        ),
+                    );
+                    return;
                 }
-                engine.request_teleport(
+                engine.request_teleport_with_cooldown_owner(
                     host,
                     db,
                     cfg,
                     caller,
                     TeleportTarget::Player(requester.uuid()),
                     "tpa",
-                    0,
+                    cfg.tpa.cooldown_seconds,
                     &BYPASS_CD_TPA,
+                    Some(requester.uuid()),
                     true,
                     i18n::fmt_for_player(uuid, "teleport.tpa.teleported_to", &[("name", &req.requester_name)]),
                 );

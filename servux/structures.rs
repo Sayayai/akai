@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use mod_api::{Compound, Host, LevelRef, PayloadBytes, PayloadId, PlayerRef, ServerHost, Tag};
@@ -21,9 +22,9 @@ pub const C2S_STRUCTURES_UNREGISTER: i32 = 4;
 #[derive(Default)]
 pub struct StructuresProvider {
     registered: Mutex<HashSet<u128>>,
-    /// Player UUID -> set of synced `(dimension, cx, cz)` chunk keys.
-    sent_chunks: Mutex<HashMap<u128, HashMap<(String, i32, i32), u64>>>,
-    tick_counter: Mutex<u64>,
+    /// Player UUID -> `(dimension, map of synced (cx, cz) -> tick)`.
+    sent_chunks: Mutex<HashMap<u128, (String, HashMap<(i32, i32), u64>)>>,
+    tick_counter: AtomicU64,
 }
 
 impl StructuresProvider {
@@ -61,11 +62,10 @@ impl StructuresProvider {
 
         let mut reader = WireReader::new(payload);
         let pkt_type = reader.read_varint()?;
-        let _nbt = decode_vanilla_net_nbt(&mut reader)?;
 
         match pkt_type {
             C2S_STRUCTURES_REGISTER => {
-                splitter.reset_failures(uuid, CHANNEL_STRUCTURES);
+                let _nbt = decode_vanilla_net_nbt(&mut reader)?;
                 self.registered
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -115,11 +115,7 @@ impl StructuresProvider {
         if !cfg.servux.enabled || !cfg.servux.structures_enabled {
             return;
         }
-        let tick = {
-            let mut tc = self.tick_counter.lock().unwrap_or_else(|e| e.into_inner());
-            *tc = tc.wrapping_add(1);
-            *tc
-        };
+        let tick = self.tick_counter.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         let interval = cfg.servux.structures_update_interval.max(1);
         if !tick.is_multiple_of(interval) {
             return;
@@ -160,15 +156,23 @@ impl StructuresProvider {
             let Some(pos) = player.entity().position(host) else {
                 continue;
             };
+            if !pos[0].is_finite() || !pos[2].is_finite() {
+                continue;
+            }
             let p_cx = (pos[0].floor() as i32).div_euclid(16);
             let p_cz = (pos[2].floor() as i32).div_euclid(16);
 
             let (min_y, height) = level.height(host).unwrap_or((-64, 384));
-            let known = {
+            let known: HashSet<(i32, i32)> = {
                 let mut sent = self.sent_chunks.lock().unwrap_or_else(|e| e.into_inner());
-                let entry = sent.entry(uuid).or_default();
-                entry.retain(|_, ts| tick.saturating_sub(*ts) < timeout_ticks);
-                entry.keys().cloned().collect::<HashSet<_>>()
+                let entry = sent.entry(uuid).or_insert_with(|| (dim_id.clone(), HashMap::new()));
+                if entry.0 != dim_id {
+                    entry.0 = dim_id.clone();
+                    entry.1.clear();
+                } else {
+                    entry.1.retain(|_, ts| tick.saturating_sub(*ts) < timeout_ticks);
+                }
+                entry.1.keys().copied().collect()
             };
 
             let mut list = Vec::new();
@@ -176,9 +180,9 @@ impl StructuresProvider {
 
             for dx in -radius..=radius {
                 for dz in -radius..=radius {
-                    let cx = p_cx + dx;
-                    let cz = p_cz + dz;
-                    let key = (dim_id.clone(), cx, cz);
+                    let cx = p_cx.saturating_add(dx);
+                    let cz = p_cz.saturating_add(dz);
+                    let key = (cx, cz);
                     if known.contains(&key) {
                         continue;
                     }
@@ -195,9 +199,11 @@ impl StructuresProvider {
 
             if !newly_sent.is_empty() {
                 let mut sent = self.sent_chunks.lock().unwrap_or_else(|e| e.into_inner());
-                let entry = sent.entry(uuid).or_default();
-                for k in newly_sent {
-                    entry.insert(k, tick);
+                let entry = sent.entry(uuid).or_insert_with(|| (dim_id.clone(), HashMap::new()));
+                if entry.0 == dim_id {
+                    for k in newly_sent {
+                        entry.1.insert(k, tick);
+                    }
                 }
             }
 

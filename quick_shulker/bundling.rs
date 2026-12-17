@@ -208,12 +208,12 @@ pub fn flush_pending_actions(
     menus: &MenuManager,
     pending: &PendingContainerQueue,
 ) {
-    if !cfg.enabled || pending.is_empty() {
-        let _ = pending.drain();
+    let actions = pending.drain();
+    if !cfg.enabled || actions.is_empty() {
         return;
     }
 
-    for action in pending.drain() {
+    for action in actions {
         if menus.has_open_session(action.player) {
             continue;
         }
@@ -270,7 +270,9 @@ pub fn flush_pending_actions(
                 {
                     continue;
                 }
-                if is_nested_forbidden(&cursor_stack, host, cfg.prevent_nesting) {
+                if menus.is_source_open(&source)
+                    || is_nested_forbidden(&cursor_stack, host, cfg.prevent_nesting)
+                {
                     continue;
                 }
 
@@ -279,10 +281,9 @@ pub fn flush_pending_actions(
                 if !changed {
                     continue;
                 }
-                if !write_source_stack(&source, host, Some(shulker)) {
-                    continue;
-                }
 
+                // Deduct cursor FIRST inside a transaction so a cursor failure can never dupe items
+                // into the shulker box; if writing the shulker subsequently fails, refund the cursor.
                 let cursor_place = ItemPlace::PlayerCursor { menu };
                 let tx_ok = host
                     .transaction(|host, tx| {
@@ -307,7 +308,38 @@ pub fn flush_pending_actions(
                     })
                     .is_ok();
                 if !tx_ok {
-                    let _ = write_source_stack(&source, host, Some(clicked_stack));
+                    continue;
+                }
+                if !write_source_stack(&source, host, Some(shulker)) {
+                    let remainder_count = remainder.as_ref().map(|r| r.count()).unwrap_or(0);
+                    let restored = host
+                        .transaction(|host, tx| {
+                            if let Some(old_res) = cursor_place.resource(host) {
+                                let old_amt = cursor_place.amount(host);
+                                if old_amt > 0
+                                    && cursor_place.extract(host, tx, &old_res, old_amt) != old_amt
+                                {
+                                    return Err(());
+                                }
+                            }
+                            let res = ItemResource::of(&cursor_stack);
+                            let inserted =
+                                ItemPlace::Strict(Box::new(ItemPlace::PlayerCursor { menu }))
+                                    .insert(host, tx, &res, cursor_stack.count());
+                            if inserted != cursor_stack.count() {
+                                return Err(());
+                            }
+                            Ok(())
+                        })
+                        .is_ok();
+                    if !restored {
+                        let deducted = cursor_stack.count().saturating_sub(remainder_count);
+                        if deducted > 0 {
+                            let mut to_drop = cursor_stack;
+                            let _ = to_drop.set_count(deducted);
+                            let _ = player.drop_stack(host, to_drop, false);
+                        }
+                    }
                     continue;
                 }
 

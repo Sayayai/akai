@@ -44,7 +44,7 @@ fn config_chinese_comments_roundtrip_legacy_compat_and_rollback() {
 
     let mgr = ConfigManager::load_or_create(cfg_path.clone()).expect("load_or_create");
     assert!(cfg_path.is_file());
-    assert_eq!(mgr.snapshot(), AkaiConfig::default());
+    assert_eq!(*mgr.snapshot(), AkaiConfig::default());
 
     let raw = fs::read_to_string(&cfg_path).expect("read akai.toml");
     for expected in [
@@ -121,6 +121,7 @@ fn independent_module_toggles_control_commands_and_status() {
     qs_only.info.enabled = false;
     qs_only.servux.enabled = false;
     qs_only.syncmatica.enabled = false;
+    qs_only.networks.enabled = false;
 
     let mut cmds = Vec::new();
     let mut ev = RegisterNodeCommandsEvent { commands: &mut cmds };

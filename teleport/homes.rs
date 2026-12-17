@@ -37,7 +37,7 @@ pub fn validate_point_name_for_lang(
     if name.is_empty() {
         return Err(i18n::get_for(lang, "teleport.home.name_empty"));
     }
-    if name.len() > max_len {
+    if name.chars().count() > max_len {
         return Err(i18n::get_for(lang, "teleport.home.name_too_long"));
     }
     if RESERVED_NAMES.iter().any(|r| r.eq_ignore_ascii_case(name)) {

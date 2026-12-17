@@ -85,11 +85,11 @@ impl ServuxModule {
         self.hud.on_tick_end(host, cfg, &self.splitter);
     }
 
-    fn snapshot_config(&self) -> AkaiConfig {
+    fn snapshot_config(&self) -> Arc<AkaiConfig> {
         self.config
             .get()
             .map(|m| m.snapshot())
-            .unwrap_or_default()
+            .unwrap_or_else(|| Arc::new(AkaiConfig::default()))
     }
 
     pub fn handle_channel_payload(

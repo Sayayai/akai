@@ -75,11 +75,12 @@ pub fn normalize_lang_code(lang: &str) -> String {
 }
 
 pub fn is_zh_code(lang: &str) -> bool {
-    let trimmed = lang.trim();
-    trimmed.is_empty()
-        || trimmed.eq_ignore_ascii_case("zh")
-        || trimmed.to_ascii_lowercase().starts_with("zh_")
-        || trimmed.to_ascii_lowercase().starts_with("zh-")
+    let b = lang.trim().as_bytes();
+    b.is_empty()
+        || (b.len() >= 2
+            && b[0].eq_ignore_ascii_case(&b'z')
+            && b[1].eq_ignore_ascii_case(&b'h')
+            && (b.len() == 2 || b[2] == b'_' || b[2] == b'-'))
 }
 
 /// Records or updates a player's client language (e.g., `"zh_cn"`, `"en_us"`, `"zh_tw"`).
@@ -216,27 +217,33 @@ pub fn fmt_for(lang: &str, key: &str, args: &[(&str, &str)]) -> String {
 }
 
 fn lookup_locked(guard: &I18nState, lang: &str, key: &str) -> String {
-    let norm = normalize_lang_code(lang);
-    if let Some(table) = guard.overrides.get(&norm)
+    let norm: std::borrow::Cow<'_, str> =
+        if lang.bytes().all(|b| b.is_ascii_lowercase() || b == b'_' || b.is_ascii_digit()) {
+            std::borrow::Cow::Borrowed(lang)
+        } else {
+            std::borrow::Cow::Owned(normalize_lang_code(lang))
+        };
+    let is_zh = is_zh_code(&norm);
+    if let Some(table) = guard.overrides.get(norm.as_ref())
         && let Some(v) = table.get(key)
     {
         return v.clone();
     }
-    if is_zh_code(&norm)
+    if is_zh
         && norm != "zh_cn"
         && let Some(table) = guard.overrides.get("zh_cn")
         && let Some(v) = table.get(key)
     {
         return v.clone();
     }
-    if !is_zh_code(&norm)
+    if !is_zh
         && norm != "en_us"
         && let Some(table) = guard.overrides.get("en_us")
         && let Some(v) = table.get(key)
     {
         return v.clone();
     }
-    let primary = if is_zh_code(&norm) {
+    let primary = if is_zh {
         &guard.zh_builtin
     } else {
         &guard.en_builtin
@@ -250,12 +257,31 @@ fn lookup_locked(guard: &I18nState, lang: &str, key: &str) -> String {
     key.to_string()
 }
 
-fn replace_args(mut text: String, args: &[(&str, &str)]) -> String {
-    for (k, v) in args {
-        let placeholder = format!("{{{k}}}");
-        text = text.replace(&placeholder, v);
+fn replace_args(text: String, args: &[(&str, &str)]) -> String {
+    if args.is_empty() || !text.contains('{') {
+        return text;
     }
-    text
+    let mut out = String::with_capacity(text.len() + 32);
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'{'
+            && let Some(rel_end) = text[i + 1..].find('}')
+        {
+            let key = &text[i + 1..i + 1 + rel_end];
+            if let Some((_, val)) = args.iter().find(|(k, _)| *k == key) {
+                out.push_str(val);
+                i += rel_end + 2;
+                continue;
+            }
+        }
+        let Some(ch) = text[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 #[inline]
@@ -341,5 +367,11 @@ mod tests {
         // Restore clean state
         std::fs::remove_dir_all(&tmp).ok();
         reload_overrides(&cfg_path);
+    }
+
+    #[test]
+    fn replace_args_is_single_pass_and_blocks_placeholder_injection() {
+        let out = replace_args("{a} -> {b}".to_string(), &[("a", "{b}"), ("b", "SECRET")]);
+        assert_eq!(out, "{b} -> SECRET");
     }
 }

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +19,7 @@ pub struct AkaiConfig {
     pub info: InfoConfig,
     pub servux: ServuxConfig,
     pub syncmatica: SyncmaticaConfig,
+    pub networks: crate::modules::networks::config::NetworksConfig,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -456,7 +457,7 @@ impl Default for SyncmaticaConfig {
 
 pub struct ConfigManager {
     path: PathBuf,
-    current: RwLock<AkaiConfig>,
+    current: RwLock<Arc<AkaiConfig>>,
 }
 
 impl ConfigManager {
@@ -475,15 +476,18 @@ impl ConfigManager {
                 })?;
             }
             let rendered = render_default_toml(&default_cfg)?;
-            fs::write(&path, rendered)
-                .map_err(|e| format!("failed to write default config {}: {e}", path.display()))?;
+            let tmp = path.with_extension("toml.tmp");
+            fs::write(&tmp, rendered)
+                .map_err(|e| format!("failed to write default config {}: {e}", tmp.display()))?;
+            fs::rename(&tmp, &path)
+                .map_err(|e| format!("failed to finalize default config {}: {e}", path.display()))?;
             default_cfg
         };
 
         crate::util::i18n::reload_overrides(&path);
         Ok(Self {
             path,
-            current: RwLock::new(cfg),
+            current: RwLock::new(Arc::new(cfg)),
         })
     }
 
@@ -491,7 +495,7 @@ impl ConfigManager {
         let sanitized = cfg.sanitized();
         Self {
             path: PathBuf::new(),
-            current: RwLock::new(sanitized),
+            current: RwLock::new(Arc::new(sanitized)),
         }
     }
 
@@ -500,11 +504,11 @@ impl ConfigManager {
         crate::util::i18n::reload_overrides(&path);
         Self {
             path,
-            current: RwLock::new(sanitized),
+            current: RwLock::new(Arc::new(sanitized)),
         }
     }
 
-    pub fn reload(&self) -> Result<AkaiConfig, String> {
+    pub fn reload(&self) -> Result<Arc<AkaiConfig>, String> {
         if self.path.as_os_str().is_empty() {
             return Ok(self.snapshot());
         }
@@ -512,17 +516,14 @@ impl ConfigManager {
             .map_err(|e| format!("failed to read config {}: {e}", self.path.display()))?;
         let parsed: AkaiConfig = toml::from_str(&text)
             .map_err(|e| format!("failed to parse config {}: {e}", self.path.display()))?;
-        let sanitized = parsed.sanitized();
+        let sanitized = Arc::new(parsed.sanitized());
         crate::util::i18n::reload_overrides(&self.path);
-        *self.current.write().unwrap_or_else(|e| e.into_inner()) = sanitized.clone();
+        *self.current.write().unwrap_or_else(|e| e.into_inner()) = Arc::clone(&sanitized);
         Ok(sanitized)
     }
 
-    pub fn snapshot(&self) -> AkaiConfig {
-        self.current
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+    pub fn snapshot(&self) -> Arc<AkaiConfig> {
+        Arc::clone(&self.current.read().unwrap_or_else(|e| e.into_inner()))
     }
 
     pub fn path(&self) -> &Path {
@@ -559,6 +560,17 @@ impl AkaiConfig {
         }
         if self.quick_villager.max_nbt_bytes < 1024 {
             self.quick_villager.max_nbt_bytes = 65_536;
+        } else {
+            self.quick_villager.max_nbt_bytes = self.quick_villager.max_nbt_bytes.min(2_097_152);
+        }
+        self.home.max_name_length = self.home.max_name_length.clamp(1, 64);
+        self.warp.max_name_length = self.warp.max_name_length.clamp(1, 64);
+        self.warp.max_description_length = self.warp.max_description_length.clamp(1, 256);
+        if self.syncmatica.max_file_size_bytes == 0 {
+            self.syncmatica.max_file_size_bytes = 10 * 1024 * 1024;
+        } else {
+            self.syncmatica.max_file_size_bytes =
+                self.syncmatica.max_file_size_bytes.min(100 * 1024 * 1024);
         }
         if self.teleport_common.move_cancel_distance <= 0.0
             || !self.teleport_common.move_cancel_distance.is_finite()
@@ -579,6 +591,12 @@ impl AkaiConfig {
         self.rtp.min_radius = self.rtp.min_radius.min(29_999_900);
         if self.rtp.max_radius <= self.rtp.min_radius {
             self.rtp.max_radius = self.rtp.min_radius.saturating_add(100);
+        }
+        self.rtp.max_radius = self.rtp.max_radius.min(29_999_984);
+        if !self.rtp.distribution.eq_ignore_ascii_case("normal") {
+            self.rtp.distribution = "uniform_area".to_string();
+        } else {
+            self.rtp.distribution = "normal".to_string();
         }
         if self.rtp.max_attempts == 0 {
             self.rtp.max_attempts = 16;
@@ -612,6 +630,7 @@ impl AkaiConfig {
         self.servux.sync_radius_padding = self.servux.sync_radius_padding.clamp(-16, 16);
         self.servux.tweaks_stackable_shulkers_max =
             self.servux.tweaks_stackable_shulkers_max.clamp(1, 99);
+        self.networks.sanitized();
         self
     }
 }
@@ -697,7 +716,7 @@ fn section_comment_zh(section: &str) -> Option<&'static str> {
         "[syncmatica]" => Some(
             "# Syncmatica 协议支持：服务端共享投影存储、文件大小与配额限制、修改/删除权限，可独立开关",
         ),
-        _ => None,
+        other => crate::modules::networks::config::section_comment_zh(other),
     }
 }
 
@@ -841,7 +860,7 @@ fn key_comment_zh(section: &str, key: &str) -> Option<&'static str> {
         ("[syncmatica]", "only_owner_or_op_delete") => Some("是否仅允许上传者或 OP 删除共享投影"),
         ("[syncmatica]", "only_owner_or_op_modify") => Some("是否仅允许上传者或 OP 修改共享投影位置/旋转"),
         ("[syncmatica]", "debug_packet_logging") => Some("是否输出 Syncmatica 数据包调试日志"),
-        _ => None,
+        (s, k) => crate::modules::networks::config::key_comment_zh(s, k),
     }
 }
 
@@ -859,7 +878,7 @@ mod tests {
         let path = temp_config_path();
         let mgr = ConfigManager::load_or_create(path.clone()).expect("create default config");
         assert!(path.exists());
-        assert_eq!(mgr.snapshot(), AkaiConfig::default());
+        assert_eq!(*mgr.snapshot(), AkaiConfig::default());
 
         let generated = fs::read_to_string(&path).expect("read generated config");
         assert!(generated.contains("Akai 服务端综合模组 - 统一配置文件"));

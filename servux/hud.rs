@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use mod_api::{Compound, LevelRef, MobCategory, PayloadBytes, PayloadId, PlayerRef, ServerHost, Tag};
@@ -44,7 +45,7 @@ pub struct HudProvider {
     /// Player UUID -> enabled loggers (`"tps"`, `"mob_caps"`).
     logger_subs: Mutex<HashMap<u128, Vec<&'static str>>>,
     last_weather: Mutex<Option<(bool, bool)>>,
-    tick_counter: Mutex<u64>,
+    tick_counter: AtomicU64,
 }
 
 impl HudProvider {
@@ -85,7 +86,6 @@ impl HudProvider {
         match pkt_type {
             C2S_METADATA_REQUEST => {
                 let _ = decode_vanilla_net_nbt(&mut reader)?;
-                splitter.reset_failures(uuid, CHANNEL_HUD);
                 self.registered
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -100,6 +100,25 @@ impl HudProvider {
                     &PayloadId(CHANNEL_HUD.to_string()),
                     PayloadBytes(w.into_bytes()),
                 );
+                if permissions::has_perm(host, player, &SERVUX_HUD_WEATHER)
+                    && let Some(overworld) = find_overworld(host)
+                {
+                    let raining = overworld.is_raining(host).unwrap_or(false);
+                    let thundering = overworld.is_thundering(host).unwrap_or(false);
+                    let mut weather_nbt = Compound::new();
+                    weather_nbt.insert("isRaining".into(), Tag::Byte(i8::from(raining)));
+                    weather_nbt.insert("isThundering".into(), Tag::Byte(i8::from(thundering)));
+                    if let Ok(encoded) = encode_servux_data_nbt(&weather_nbt) {
+                        let mut pkt = WireWriter::with_capacity(encoded.len() + 4);
+                        pkt.write_varint(S2C_WEATHER_TICK);
+                        pkt.write_bytes(&encoded);
+                        let _ = player.send_payload(
+                            host,
+                            &PayloadId(CHANNEL_HUD.to_string()),
+                            PayloadBytes(pkt.into_bytes()),
+                        );
+                    }
+                }
             }
             C2S_SPAWN_DATA_REQUEST => {
                 let _ = decode_servux_data_nbt(&mut reader)?;
@@ -164,11 +183,7 @@ impl HudProvider {
         if !cfg.servux.enabled || !cfg.servux.hud_enabled {
             return;
         }
-        let tick = {
-            let mut tc = self.tick_counter.lock().unwrap_or_else(|e| e.into_inner());
-            *tc = tc.wrapping_add(1);
-            *tc
-        };
+        let tick = self.tick_counter.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
 
         // 1. Periodic weather update to registered HUD clients
         if tick.is_multiple_of(cfg.servux.hud_update_interval.max(1)) {
@@ -199,9 +214,11 @@ impl HudProvider {
                             pkt.write_bytes(&encoded);
                             let packet_bytes = pkt.into_bytes();
                             for uuid in reg {
-                                if let Some(p) = host.player(uuid)
-                                    && permissions::has_perm(host, p, &SERVUX_HUD_WEATHER)
-                                {
+                                let Some(p) = host.player(uuid) else {
+                                    self.on_player_logged_out(uuid);
+                                    continue;
+                                };
+                                if permissions::has_perm(host, p, &SERVUX_HUD_WEATHER) {
                                     let _ = p.send_payload(
                                         host,
                                         &PayloadId(CHANNEL_HUD.to_string()),
@@ -238,6 +255,7 @@ impl HudProvider {
         let tps_nbt = need_tps.then(|| build_tps_compound(host));
         let mob_nbt = need_mob.then(|| build_mob_caps_compound(host));
 
+        let mut encoded_cache: [Option<Vec<u8>>; 4] = [None, None, None, None];
         for (uuid, wants) in subs_snapshot {
             if splitter.is_blocked(uuid, CHANNEL_HUD) {
                 continue;
@@ -246,30 +264,43 @@ impl HudProvider {
                 self.on_player_logged_out(uuid);
                 continue;
             };
-            let mut out = Compound::new();
-            if wants.contains(&"tps")
-                && let Some(ref tps) = tps_nbt
-            {
-                out.insert("tps".into(), Tag::Compound(tps.clone()));
+            if !permissions::has_perm(host, player, &SERVUX_HUD_LOGGER) {
+                continue;
             }
-            if wants.contains(&"mob_caps")
-                && let Some(ref mob) = mob_nbt
-            {
-                out.insert("mob_caps".into(), Tag::Compound(mob.clone()));
+            let mask = usize::from(wants.contains(&"tps") && tps_nbt.is_some())
+                | (usize::from(wants.contains(&"mob_caps") && mob_nbt.is_some()) << 1);
+            if mask == 0 {
+                continue;
             }
-            if !out.is_empty() {
+            let packet = encoded_cache[mask].get_or_insert_with(|| {
+                let mut out = Compound::new();
+                if (mask & 1) != 0
+                    && let Some(ref tps) = tps_nbt
+                {
+                    out.insert("tps".into(), Tag::Compound(tps.clone()));
+                }
+                if (mask & 2) != 0
+                    && let Some(ref mob) = mob_nbt
+                {
+                    out.insert("mob_caps".into(), Tag::Compound(mob.clone()));
+                }
                 if let Ok(encoded) = encode_servux_data_nbt(&out)
                     && encoded.len().saturating_add(8) <= MAX_TOTAL_PER_PACKET_S2C
                 {
                     let mut w = WireWriter::with_capacity(encoded.len() + 8);
                     w.write_varint(S2C_DATA_LOGGER_TICK);
                     w.write_bytes(&encoded);
-                    let _ = player.send_payload(
-                        host,
-                        &PayloadId(CHANNEL_HUD.to_string()),
-                        PayloadBytes(w.into_bytes()),
-                    );
+                    w.into_bytes()
+                } else {
+                    Vec::new()
                 }
+            });
+            if !packet.is_empty() {
+                let _ = player.send_payload(
+                    host,
+                    &PayloadId(CHANNEL_HUD.to_string()),
+                    PayloadBytes(packet.clone()),
+                );
             }
         }
     }
@@ -300,7 +331,7 @@ fn build_spawn_and_meta(
         set_str(&mut nbt, "id", CHANNEL_HUD);
         set_i32(&mut nbt, "version", PROTOCOL_VERSION);
         set_str(&mut nbt, "servux", super::SERVUX_MOD_STRING);
-        if cfg.servux.hud_loggers_enabled {
+        if cfg.servux.hud_loggers_enabled && permissions::has_perm(host, player, &SERVUX_HUD_LOGGER) {
             let mut loggers = Compound::new();
             loggers.insert("tps".into(), Tag::Byte(i8::from(cfg.servux.hud_tps_enabled)));
             loggers.insert(

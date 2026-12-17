@@ -11,7 +11,7 @@ pub struct MobCapSlot {
     pub cap: i32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DimensionMobCaps {
     pub slots: [MobCapSlot; 8],
     pub spawnable_chunks: i32,
@@ -55,25 +55,32 @@ pub fn compute_dimension_mobcaps(host: &dyn ServerHost) -> HashMap<String, Dimen
             continue;
         }
 
-        let mut visited_chunks = HashSet::new();
-        let mut spawnable_chunks = 0i32;
+        let mut player_chunks = HashSet::with_capacity(players.len());
         for p in &players {
             if p.is_spectator(host).unwrap_or(false) {
                 continue;
             }
-            if let Some(pos) = p.entity().position(host) {
+            if let Some(pos) = p.entity().position(host)
+                && pos[0].is_finite()
+                && pos[2].is_finite()
+            {
                 let cx0 = (pos[0].floor() as i32).div_euclid(16);
                 let cz0 = (pos[2].floor() as i32).div_euclid(16);
-                for dx in -8..=8 {
-                    for dz in -8..=8 {
-                        let key = (cx0 + dx, cz0 + dz);
-                        if visited_chunks.insert(key)
-                            && level
-                                .can_spawn_entities_in_chunk(host, [key.0, key.1])
-                                .unwrap_or(false)
-                        {
-                            spawnable_chunks += 1;
-                        }
+                player_chunks.insert((cx0, cz0));
+            }
+        }
+        let mut visited_chunks = HashSet::with_capacity(player_chunks.len().min(16) * 289);
+        let mut spawnable_chunks = 0i32;
+        for (cx0, cz0) in player_chunks {
+            for dx in -8..=8 {
+                for dz in -8..=8 {
+                    let key = (cx0.saturating_add(dx), cz0.saturating_add(dz));
+                    if visited_chunks.insert(key)
+                        && level
+                            .can_spawn_entities_in_chunk(host, [key.0, key.1])
+                            .unwrap_or(false)
+                    {
+                        spawnable_chunks += 1;
                     }
                 }
             }

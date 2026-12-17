@@ -9,11 +9,12 @@ use mod_api::{
 
 use crate::config::{AkaiConfig, ConfigManager};
 use crate::db::{Database, PositionCache};
+use crate::modules::networks::NetworksModule;
 use crate::modules::syncmatica::SyncmaticaModule;
 use crate::modules::teleport::TeleportModule;
 use crate::permissions::{
     self, ADMIN, BACK_DEATH, BACK_USE, HOME_DELETE, HOME_LIST, HOME_SET, HOME_TP, RELOAD,
-    RTP_USE, SYNCMATICA_DELETE_ANY, TPACANCEL_USE, TPACCEPT_USE, TPAHERE_USE, TPA_USE,
+    RTP_USE, NETWORKS_ADMIN, NETWORKS_USE, SYNCMATICA_DELETE_ANY, TPACANCEL_USE, TPACCEPT_USE, TPAHERE_USE, TPA_USE,
     TPDENY_USE, TPTOGGLE_USE, WARP_DELETE_ANY, WARP_DELETE_OWN, WARP_EDIT_ANY, WARP_EDIT_OWN,
     WARP_LIST, WARP_SET, WARP_TP,
 };
@@ -159,7 +160,7 @@ impl CommandArgumentType for ManagedWarpNameArgument {
         let names = match sender {
             Some(s) if s.permission() >= PermissionLevel::Gamemasters => self.cache.all_warp_names(),
             Some(s) => self.cache.owned_warp_names(s.uuid()),
-            None => self.cache.all_warp_names(),
+            None => Vec::new(),
         };
         names
             .into_iter()
@@ -192,7 +193,13 @@ impl CommandArgumentType for SyncmaticaIdArgument {
         Ok(input.to_owned())
     }
 
-    fn suggest(&self, _sender: Option<&CommandSender>, prefix: &str) -> Vec<CommandSuggestion> {
+    fn suggest(&self, sender: Option<&CommandSender>, prefix: &str) -> Vec<CommandSuggestion> {
+        let Some(s) = sender else {
+            return Vec::new();
+        };
+        if s.permission() < PermissionLevel::Gamemasters {
+            return Vec::new();
+        }
         let prefix_lower = prefix.to_ascii_lowercase();
         self.syncmatica
             .list_placements()
@@ -228,6 +235,15 @@ pub fn register_node_commands(event: &mut RegisterNodeCommandsEvent<'_>, cfg: &A
             Command::op("akai syncmatica list", 2).with_node(&ADMIN),
             Command::op("akai syncmatica delete <id:akai:syncmatica_id>", 2)
                 .with_node(&SYNCMATICA_DELETE_ANY),
+        ]);
+    }
+
+    if cfg.networks.enabled {
+        event.commands.extend([
+            Command::new("networks [args:text]").with_node(&NETWORKS_USE),
+            Command::new("ntw [args:text]").with_node(&NETWORKS_USE),
+            Command::new("netex [args:text]").with_node(&NETWORKS_USE),
+            Command::op("akai networks [args:text]", 2).with_node(&NETWORKS_ADMIN),
         ]);
     }
 
@@ -298,12 +314,39 @@ pub fn run_mod_command(
     cache: &PositionCache,
     teleport: &TeleportModule,
     syncmatica: &SyncmaticaModule,
+    networks: &NetworksModule,
     event: &mut RunModCommandEvent<'_>,
 ) -> Flow {
     let Some(root_raw) = event.command.literals.first() else {
         return Flow::Continue;
     };
     let root = root_raw.trim_start_matches('/').to_ascii_lowercase();
+
+    if matches!(root.as_str(), "networks" | "ntw" | "netex") {
+        let cfg = config_mgr.map(|c| c.snapshot()).unwrap_or_default();
+        let mut tokens: Vec<String> = event.command.literals.iter().skip(1).cloned().collect();
+        for arg in &event.command.arguments {
+            if let CommandArgumentValue::String(s) = &arg.value {
+                tokens.extend(s.split_whitespace().map(|w| w.to_string()));
+            }
+        }
+        networks.handle_command(host, event.source, &tokens, &cfg);
+        event.cancelled = true;
+        return Flow::Cancel;
+    }
+
+    if root == "akai" && event.command.literals.get(1).is_some_and(|s| s.eq_ignore_ascii_case("networks")) {
+        let cfg = config_mgr.map(|c| c.snapshot()).unwrap_or_default();
+        let mut tokens: Vec<String> = event.command.literals.iter().skip(2).cloned().collect();
+        for arg in &event.command.arguments {
+            if let CommandArgumentValue::String(s) = &arg.value {
+                tokens.extend(s.split_whitespace().map(|w| w.to_string()));
+            }
+        }
+        networks.handle_command(host, event.source, &tokens, &cfg);
+        event.cancelled = true;
+        return Flow::Cancel;
+    }
 
     if root == "akai" {
         let cfg = config_mgr.map(|c| c.snapshot()).unwrap_or_default();
@@ -328,7 +371,7 @@ pub fn run_mod_command(
                 } else {
                     &ADMIN
                 };
-                permissions::is_op(host, *player, 2) || permissions::has_perm(host, *player, node)
+                permissions::has_perm(host, *player, node)
             }
             _ => event.source.permission() >= PermissionLevel::Gamemasters,
         };
@@ -359,6 +402,7 @@ pub fn run_mod_command(
         // Pre-resolve Syncmatica delete target before taking feedback sink so host stays unaliased.
         if let Some(ref target) = delete_target
             && has_admin_perm
+            && cfg.syncmatica.enabled
         {
             let matched = resolve_placement_id(syncmatica, target);
             let mut fb = ServerFeedback(host);
@@ -415,6 +459,15 @@ pub fn run_mod_command(
             &cfg,
             &mut fb,
         );
+        if event
+            .command
+            .literals
+            .get(1)
+            .is_some_and(|s| s.eq_ignore_ascii_case("reload"))
+            && let Some(mgr) = config_mgr
+        {
+            networks.on_config_reloaded(&mgr.snapshot().networks);
+        }
         event.cancelled = true;
         return Flow::Cancel;
     }
@@ -496,7 +549,7 @@ pub fn execute_akai_subcommand(
                     || i18n::get_for_source(source, "common.uninitialized"),
                     |v| format!("v{v}"),
                 );
-            let warp_count = cache.all_warp_names().len().to_string();
+            let warp_count = cache.warp_count().to_string();
             let sync_count = syncmatica.placement_count().to_string();
             let summary = i18n::fmt_for_source(
                 source,
@@ -511,6 +564,7 @@ pub fn execute_akai_subcommand(
                     ("info", on_off(cfg.info.enabled)),
                     ("servux", on_off(cfg.servux.enabled)),
                     ("syncmatica", on_off(cfg.syncmatica.enabled)),
+                    ("networks", on_off(cfg.networks.enabled)),
                     ("schema", &schema),
                     ("warps", &warp_count),
                     ("placements", &sync_count),
@@ -648,13 +702,21 @@ pub fn tab_complete(
         | ("home", Some("tp"), None)
         | ("home", Some("delete"), None) => cache.home_names(event.player),
         ("warp", None, _) | ("warp", Some("tp"), None) => cache.all_warp_names(),
-        ("delwarp", None, _) | ("warp", Some("delete"), None) | ("warp", Some("edit"), None) => {
-            let can_manage_any = host.player(event.player).is_some_and(|p| {
-                permissions::is_op(host, p, 2)
-                    || permissions::has_perm(host, p, &WARP_DELETE_ANY)
-                    || permissions::has_perm(host, p, &WARP_EDIT_ANY)
-            });
-            if can_manage_any {
+        ("delwarp", None, _) | ("warp", Some("delete"), None) => {
+            let can_delete_any = host
+                .player(event.player)
+                .is_some_and(|p| permissions::has_perm(host, p, &WARP_DELETE_ANY));
+            if can_delete_any {
+                cache.all_warp_names()
+            } else {
+                cache.owned_warp_names(event.player)
+            }
+        }
+        ("warp", Some("edit"), None) => {
+            let can_edit_any = host
+                .player(event.player)
+                .is_some_and(|p| permissions::has_perm(host, p, &WARP_EDIT_ANY));
+            if can_edit_any {
                 cache.all_warp_names()
             } else {
                 cache.owned_warp_names(event.player)
@@ -672,11 +734,20 @@ pub fn tab_complete(
             .into_iter()
             .filter_map(|p| p.name(host))
             .collect(),
-        ("akai", Some("syncmatica"), Some("delete")) => syncmatica
-            .list_placements()
-            .into_iter()
-            .map(|p| p.id)
-            .collect(),
+        ("akai", Some("syncmatica"), Some("delete")) => {
+            let allowed = host
+                .player(event.player)
+                .is_some_and(|p| permissions::has_perm(host, p, &SYNCMATICA_DELETE_ANY));
+            if allowed {
+                syncmatica
+                    .list_placements()
+                    .into_iter()
+                    .map(|p| p.id)
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        }
         _ => Vec::new(),
     };
 

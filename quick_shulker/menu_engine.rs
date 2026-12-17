@@ -94,10 +94,11 @@ pub struct MenuManager {
 
 impl Default for MenuManager {
     fn default() -> Self {
+        let seed = (crate::util::crypto::random_uuid() as u64) ^ 0xA4A1_5EED_0001;
         Self {
             sessions: Mutex::new(HashMap::new()),
             stations: Mutex::new(HashMap::new()),
-            rng: Mutex::new(SplitMix64::new(0xA4A1_5EED_0001)),
+            rng: Mutex::new(SplitMix64::new(seed)),
         }
     }
 }
@@ -108,6 +109,40 @@ impl MenuManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .contains_key(&uuid)
+    }
+
+    pub fn is_source_open(&self, source: &SourcePlace) -> bool {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .any(|s| &s.source == source)
+    }
+
+    fn is_source_open_by_other(&self, source: &SourcePlace, uuid: u128) -> bool {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|(&owner, s)| owner != uuid && &s.source == source)
+    }
+
+    pub fn force_close_player(&self, host: &mut dyn ServerHost, uuid: u128) {
+        let had_session = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&uuid)
+            .is_some();
+        let had_station = self
+            .stations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&uuid)
+            .is_some();
+        if had_session || had_station {
+            host.close_menu(uuid);
+        }
     }
 
     pub fn has_any_open_window(&self, uuid: u128) -> bool {
@@ -336,6 +371,13 @@ impl MenuManager {
         play_sounds: bool,
     ) -> bool {
         let uuid = player.uuid();
+        if matches!(
+            source,
+            SourcePlace::BlockSlot { .. } | SourcePlace::EntitySlot { .. }
+        ) && self.is_source_open_by_other(&source, uuid)
+        {
+            return false;
+        }
         let rows = kind.rows();
         let Ok(Some(window)) = host.open_menu(uuid, rows, title, items.clone(), MenuReplace::CloseFirst)
         else {
@@ -458,18 +500,23 @@ impl MenuManager {
         }
 
         // Sync live EnderChest items before applying click in case another viewer touched them.
+        let mut needs_client_sync = false;
         if matches!(session.kind, SessionKind::EnderChest)
             && let Some(ec_slots) = player.ender_chest(host)
         {
-            session.container_slots = vec![None; 27];
+            let mut fresh = vec![None; 27];
             for (idx, st) in ec_slots {
                 if (idx as usize) < 27 {
-                    session.container_slots[idx as usize] = Some(st);
+                    fresh[idx as usize] = Some(st);
                 }
+            }
+            if fresh != session.container_slots {
+                session.container_slots = fresh;
+                needs_client_sync = true;
             }
         }
 
-        let mut inv_map: HashMap<u32, Option<ItemStack>> = HashMap::new();
+        let mut inv_map: HashMap<u32, Option<ItemStack>> = HashMap::with_capacity(37);
         for i in 0..36u32 {
             inv_map.insert(i, None);
         }
@@ -483,11 +530,13 @@ impl MenuManager {
         let mut cursor = menu.carried(host).flatten();
         let mut dirty_inv_slots: Vec<u32> = Vec::new();
         let mut container_dirty = false;
+        let mut pending_drops: Vec<ItemStack> = Vec::new();
         let orig_cursor = cursor.clone();
+        let old_container_slots = session.container_slots.clone();
 
-        // Execute click state machine
+        // Execute click state machine (collects drops instead of spawning immediately)
         let _ = usable;
-        apply_click(
+        apply_click_with_drops(
             host,
             player,
             &mut session,
@@ -495,11 +544,56 @@ impl MenuManager {
             &mut cursor,
             &mut dirty_inv_slots,
             &mut container_dirty,
+            &mut pending_drops,
             event,
             cfg,
         );
 
-        // Apply player inventory updates
+        // Commit in strict anti-dupe order:
+        // 1) Persist container changes FIRST; if persistence fails, abort before touching inventory/cursor/drops.
+        if container_dirty {
+            if !persist_session(&mut session, host) {
+                session.container_slots = old_container_slots;
+                host.close_menu(uuid);
+                return;
+            }
+            needs_client_sync = true;
+        }
+
+        // 2) Apply cursor update via ItemPlace::PlayerCursor; on failure, roll back container!
+        if cursor != orig_cursor {
+            let cursor_place = ItemPlace::PlayerCursor { menu };
+            let cursor_ok = host
+                .transaction(|host, tx| {
+                    if let Some(old_res) = cursor_place.resource(host) {
+                        let old_amt = cursor_place.amount(host);
+                        if old_amt > 0 {
+                            cursor_place.extract(host, tx, &old_res, old_amt);
+                        }
+                    }
+                    if let Some(ref next) = cursor {
+                        let res = ItemResource::of(next);
+                        let inserted =
+                            ItemPlace::Strict(Box::new(ItemPlace::PlayerCursor { menu }))
+                                .insert(host, tx, &res, next.count());
+                        if inserted != next.count() {
+                            return Err(());
+                        }
+                    }
+                    Ok(())
+                })
+                .is_ok();
+            if !cursor_ok {
+                if container_dirty {
+                    session.container_slots = old_container_slots;
+                    let _ = persist_session(&mut session, host);
+                }
+                host.close_menu(uuid);
+                return;
+            }
+        }
+
+        // 3) Apply player inventory updates
         dirty_inv_slots.sort_unstable();
         dirty_inv_slots.dedup();
         for inv_slot in dirty_inv_slots {
@@ -508,34 +602,12 @@ impl MenuManager {
             }
         }
 
-        // Apply cursor update via ItemPlace::PlayerCursor
-        if cursor != orig_cursor {
-            let cursor_place = ItemPlace::PlayerCursor { menu };
-            let _ = host.transaction(|host, tx| {
-                if let Some(old_res) = cursor_place.resource(host) {
-                    let old_amt = cursor_place.amount(host);
-                    if old_amt > 0 {
-                        cursor_place.extract(host, tx, &old_res, old_amt);
-                    }
-                }
-                if let Some(ref next) = cursor {
-                    let res = ItemResource::of(next);
-                    let inserted = ItemPlace::Strict(Box::new(ItemPlace::PlayerCursor { menu }))
-                        .insert(host, tx, &res, next.count());
-                    if inserted != next.count() {
-                        return Err(());
-                    }
-                }
-                Ok(())
-            });
+        // 4) Spawn any deferred world drops only after all storage writes succeeded
+        for drop_item in pending_drops {
+            let _ = player.drop_stack(host, drop_item, true);
         }
 
-        // Persist container changes immediately and push updated slots to client
-        if container_dirty {
-            if !persist_session(&mut session, host) {
-                host.close_menu(uuid);
-                return;
-            }
+        if needs_client_sync {
             let _ = host.menu_set_items(uuid, event.window, session.container_slots.clone());
         }
 
@@ -885,6 +957,54 @@ fn canonical_slot_eq(a: Option<&ItemStack>, b: Option<&ItemStack>) -> bool {
 }
 
 fn verify_source_live(session: &VirtualSession, host: &mut dyn ServerHost) -> bool {
+    // Enforce same-dimension and <= 8 block interaction radius for world containers/entities.
+    match session.source {
+        SourcePlace::BlockSlot { level, pos, .. } => {
+            let Some(player) = host.player(session.player) else {
+                return false;
+            };
+            if player.entity().level(host) != Some(level) {
+                return false;
+            }
+            if let Some(p_pos) = player.entity().position(host) {
+                let dx = p_pos[0] - (f64::from(pos[0]) + 0.5);
+                let dy = p_pos[1] - (f64::from(pos[1]) + 0.5);
+                let dz = p_pos[2] - (f64::from(pos[2]) + 0.5);
+                let dist_sq = dx * dx + dy * dy + dz * dz;
+                if !(dist_sq.is_finite() && dist_sq <= 64.0) {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        SourcePlace::EntitySlot { entity, .. } => {
+            let Some(player) = host.player(session.player) else {
+                return false;
+            };
+            let Some(ent_ref) = host.entity(entity) else {
+                return false;
+            };
+            if !ent_ref.added_to_level(host)
+                || player.entity().level(host) != ent_ref.level(host)
+            {
+                return false;
+            }
+            if let (Some(p_pos), Some(e_pos)) = (player.entity().position(host), ent_ref.position(host)) {
+                let dx = p_pos[0] - e_pos[0];
+                let dy = p_pos[1] - e_pos[1];
+                let dz = p_pos[2] - e_pos[2];
+                let dist_sq = dx * dx + dy * dy + dz * dz;
+                if !(dist_sq.is_finite() && dist_sq <= 64.0) {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        SourcePlace::PlayerInv { .. } | SourcePlace::EnderSlot { .. } => {}
+    }
+
     let Some(live) = read_source_stack(&session.source, host) else {
         return false;
     };
@@ -1007,6 +1127,7 @@ fn map_menu_slot(
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn apply_click(
     host: &mut dyn ServerHost,
@@ -1019,8 +1140,39 @@ fn apply_click(
     event: &MenuClickedEvent,
     cfg: &QuickShulkerConfig,
 ) {
-    let total_chest = session.kind.total_chest_slots();
+    let mut drops = Vec::new();
+    apply_click_with_drops(
+        host,
+        player,
+        session,
+        inv_map,
+        cursor,
+        dirty_inv_slots,
+        container_dirty,
+        &mut drops,
+        event,
+        cfg,
+    );
+    for d in drops {
+        let _ = player.drop_stack(host, d, true);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_click_with_drops(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    session: &mut VirtualSession,
+    inv_map: &mut HashMap<u32, Option<ItemStack>>,
+    cursor: &mut Option<ItemStack>,
+    dirty_inv_slots: &mut Vec<u32>,
+    container_dirty: &mut bool,
+    pending_drops: &mut Vec<ItemStack>,
+    event: &MenuClickedEvent,
+    cfg: &QuickShulkerConfig,
+) {
     let usable = session.kind.usable_slots();
+    let enforce_nesting = matches!(session.kind, SessionKind::ShulkerBox) && cfg.prevent_nesting;
 
     // Handle quick-craft drag state cleanly (ClickType.QUICK_CRAFT == 5)
     if event.mode == 5 {
@@ -1032,7 +1184,10 @@ fn apply_click(
                 session.drag_slots.clear();
             }
             1 => {
-                if event.slot >= 0 {
+                if event.slot >= 0
+                    && session.drag_slots.len() < 63
+                    && map_menu_slot(session, event.slot).is_some()
+                {
                     let s = event.slot as usize;
                     if !session.drag_slots.contains(&s) {
                         session.drag_slots.push(s);
@@ -1046,7 +1201,7 @@ fn apply_click(
                         .into_iter()
                         .filter(|&s| match map_menu_slot(session, s as i32) {
                             Some(SlotTarget::Container(_)) => {
-                                !is_nested_forbidden(&cur_stack, host, cfg.prevent_nesting)
+                                !is_nested_forbidden(&cur_stack, host, enforce_nesting)
                             }
                             Some(SlotTarget::PlayerInv(inv_s)) => {
                                 !session.source.matches_player_inv(session.player, inv_s)
@@ -1077,12 +1232,12 @@ fn apply_click(
     session.drag_mode = None;
     session.drag_slots.clear();
 
-    // Outside click (-999): drop from cursor
+    // Outside click (-999): drop from cursor (deferred until commit succeeds)
     if event.slot == -999 {
         if event.mode == 0 && let Some(cur) = cursor.clone() {
             if event.button == 0 {
                 *cursor = None;
-                let _ = player.drop_stack(host, cur, true);
+                pending_drops.push(cur);
             } else if event.button == 1 {
                 let mut drop_one = cur.clone();
                 let _ = drop_one.set_count(1);
@@ -1093,7 +1248,7 @@ fn apply_click(
                 } else {
                     *cursor = None;
                 }
-                let _ = player.drop_stack(host, drop_one, true);
+                pending_drops.push(drop_one);
             }
         }
         return;
@@ -1151,7 +1306,7 @@ fn apply_click(
                         write_target(target, None, session, inv_map, dirty_inv_slots, container_dirty);
                     }
                     (Some(cur), None) => {
-                        if is_container && is_nested_forbidden(&cur, host, cfg.prevent_nesting) {
+                        if is_container && is_nested_forbidden(&cur, host, enforce_nesting) {
                             return;
                         }
                         *cursor = None;
@@ -1165,7 +1320,7 @@ fn apply_click(
                         );
                     }
                     (Some(cur), Some(s)) => {
-                        if is_container && is_nested_forbidden(&cur, host, cfg.prevent_nesting) {
+                        if is_container && is_nested_forbidden(&cur, host, enforce_nesting) {
                             return;
                         }
                         if stacks_mergeable(&cur, &s) {
@@ -1236,7 +1391,7 @@ fn apply_click(
                         }
                     }
                     (Some(cur), None) => {
-                        if is_container && is_nested_forbidden(&cur, host, cfg.prevent_nesting) {
+                        if is_container && is_nested_forbidden(&cur, host, enforce_nesting) {
                             return;
                         }
                         let mut place_one = cur.clone();
@@ -1258,7 +1413,7 @@ fn apply_click(
                         }
                     }
                     (Some(cur), Some(s)) => {
-                        if is_container && is_nested_forbidden(&cur, host, cfg.prevent_nesting) {
+                        if is_container && is_nested_forbidden(&cur, host, enforce_nesting) {
                             return;
                         }
                         if stacks_mergeable(&cur, &s) {
@@ -1363,7 +1518,7 @@ fn apply_click(
                     }
                 }
                 SlotTarget::PlayerInv(_) => {
-                    if is_nested_forbidden(&moving, host, cfg.prevent_nesting) {
+                    if is_nested_forbidden(&moving, host, enforce_nesting) {
                         return;
                     }
                     // Pass 1: merge into existing stacks 0..usable
@@ -1436,7 +1591,7 @@ fn apply_click(
             let b = inv_map.get(&swap_inv).cloned().flatten();
             if matches!(target, SlotTarget::Container(_))
                 && let Some(ref b_stack) = b
-                && is_nested_forbidden(b_stack, host, cfg.prevent_nesting)
+                && is_nested_forbidden(b_stack, host, enforce_nesting)
             {
                 return;
             }
@@ -1457,12 +1612,15 @@ fn apply_click(
         }
         // ClickType.THROW (Q / Ctrl+Q)
         4 => {
+            if cursor.is_some() {
+                return;
+            }
             let Some(mut s) = read_target(target, session, inv_map) else {
                 return;
             };
             if event.button == 1 {
                 write_target(target, None, session, inv_map, dirty_inv_slots, container_dirty);
-                let _ = player.drop_stack(host, s, true);
+                pending_drops.push(s);
             } else if event.button == 0 {
                 let mut one = s.clone();
                 let _ = one.set_count(1);
@@ -1479,11 +1637,14 @@ fn apply_click(
                 } else {
                     write_target(target, None, session, inv_map, dirty_inv_slots, container_dirty);
                 }
-                let _ = player.drop_stack(host, one, true);
+                pending_drops.push(one);
             }
         }
         // ClickType.PICKUP_ALL (double click)
         6 => {
+            if event.button != 0 {
+                return;
+            }
             let Some(mut cur) = cursor.clone() else {
                 return;
             };
@@ -1491,47 +1652,58 @@ fn apply_click(
             if cur.count() >= max {
                 return;
             }
-            for c in 0..usable {
-                if cur.count() >= max {
-                    break;
-                }
-                if let Some(existing) = session.container_slots[c].clone()
-                    && stacks_mergeable(&cur, &existing)
-                {
-                    let take = existing.count().min(max - cur.count());
+            // Vanilla two-pass rule: collect partial stacks first, then full stacks.
+            for full_pass in [false, true] {
+                for c in 0..usable {
+                    if cur.count() >= max {
+                        break;
+                    }
+                    let take = match session.container_slots[c].as_ref() {
+                        Some(existing)
+                            if (existing.count() == max) == full_pass
+                                && stacks_mergeable(&cur, existing) =>
+                        {
+                            existing.count().min(max - cur.count())
+                        }
+                        _ => continue,
+                    };
                     let _ = cur.set_count(cur.count() + take);
-                    if existing.count() > take {
-                        let mut rem = existing;
-                        let _ = rem.set_count(rem.count() - take);
-                        session.container_slots[c] = Some(rem);
-                    } else {
-                        session.container_slots[c] = None;
+                    if let Some(existing) = session.container_slots[c].as_mut() {
+                        if existing.count() > take {
+                            let _ = existing.set_count(existing.count() - take);
+                        } else {
+                            session.container_slots[c] = None;
+                        }
                     }
                     *container_dirty = true;
                 }
-            }
-            for inv_s in (0..36u32).filter(|s| !session.source.matches_player_inv(session.player, *s))
-            {
-                if cur.count() >= max {
-                    break;
-                }
-                if let Some(Some(existing)) = inv_map.get(&inv_s).cloned()
-                    && stacks_mergeable(&cur, &existing)
+                for inv_s in
+                    (0..36u32).filter(|s| !session.source.matches_player_inv(session.player, *s))
                 {
-                    let take = existing.count().min(max - cur.count());
+                    if cur.count() >= max {
+                        break;
+                    }
+                    let take = match inv_map.get(&inv_s).and_then(|o| o.as_ref()) {
+                        Some(existing)
+                            if (existing.count() == max) == full_pass
+                                && stacks_mergeable(&cur, existing) =>
+                        {
+                            existing.count().min(max - cur.count())
+                        }
+                        _ => continue,
+                    };
                     let _ = cur.set_count(cur.count() + take);
-                    if existing.count() > take {
-                        let mut rem = existing;
-                        let _ = rem.set_count(rem.count() - take);
-                        inv_map.insert(inv_s, Some(rem));
-                    } else {
-                        inv_map.insert(inv_s, None);
+                    if let Some(Some(existing)) = inv_map.get_mut(&inv_s) {
+                        if existing.count() > take {
+                            let _ = existing.set_count(existing.count() - take);
+                        } else {
+                            inv_map.insert(inv_s, None);
+                        }
                     }
                     dirty_inv_slots.push(inv_s);
                 }
             }
             *cursor = Some(cur);
-            let _ = total_chest;
         }
         _ => {}
     }

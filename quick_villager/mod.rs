@@ -17,7 +17,7 @@ use crate::permissions::{
     self, QUICKVILLAGER_BYPASS_COOLDOWN, QUICKVILLAGER_PICKUP, QUICKVILLAGER_PLACE,
 };
 use crate::util::crypto::random_uuid;
-use crate::util::nbt::{get_i32, get_str};
+use crate::util::nbt::get_i32;
 use crate::util::text;
 
 use nbt_codec::{decode_villager_item, encode_villager_item};
@@ -33,11 +33,13 @@ impl QuickVillagerModule {
         Self::default()
     }
 
-    pub fn on_player_logged_out(&self, uuid: u128) {
+    pub fn on_player_logged_out(&self, _uuid: u128) {
+        // Keep active cooldowns across relogs to prevent disconnect-relog bypass; prune expired only.
+        let now = Instant::now();
         self.cooldowns
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&uuid);
+            .retain(|_, until| *until > now);
     }
 
     pub fn on_entity_interact(
@@ -134,7 +136,8 @@ impl QuickVillagerModule {
         let dx = p_pos[0] - e_pos[0];
         let dy = p_pos[1] - e_pos[1];
         let dz = p_pos[2] - e_pos[2];
-        if (dx * dx + dy * dy + dz * dz).sqrt() > cfg.max_pickup_distance {
+        let dist_sq = dx * dx + dy * dy + dz * dz;
+        if !(dist_sq.is_finite() && cfg.max_pickup_distance.is_finite() && cfg.max_pickup_distance >= 0.0 && dist_sq <= cfg.max_pickup_distance * cfg.max_pickup_distance) {
             return Some(InteractionResult::Fail);
         }
 
@@ -182,7 +185,7 @@ impl QuickVillagerModule {
         if is_baby(&raw_nbt) && !cfg.allow_baby_villager {
             return Some(InteractionResult::Fail);
         }
-        if !cfg.allow_named_entities && get_str(&raw_nbt, "CustomName").is_some() {
+        if !cfg.allow_named_entities && raw_nbt.contains_key(&"CustomName".into()) {
             return Some(InteractionResult::Fail);
         }
         if event.kind == "minecraft:zombie_villager"
@@ -221,11 +224,19 @@ impl QuickVillagerModule {
         }
 
         if has_free_slot {
-            if player.give_stack(host, item.clone()).is_err() {
-                let _ = player.drop_stack(host, item, false);
+            if player.give_stack(host, item.clone()).is_err()
+                && let Err(err) = player.drop_stack(host, item, false)
+            {
+                log::error!(
+                    "[akai] QuickVillager give_stack & drop_stack both failed for {:032x}: {err:?}",
+                    player.uuid()
+                );
             }
-        } else {
-            let _ = player.drop_stack(host, item, false);
+        } else if let Err(err) = player.drop_stack(host, item, false) {
+            log::error!(
+                "[akai] QuickVillager drop_stack failed after discard for {:032x}: {err:?}",
+                player.uuid()
+            );
         }
 
         if cfg.cooldown_seconds > 0 {
@@ -301,9 +312,9 @@ impl QuickVillagerModule {
         let face = event.click.hit.face;
         let y_adjust = if face == [0, -1, 0] { -1 } else { 0 };
         let place_pos = [
-            (event.click.pos[0] + face[0]) as f64 + 0.5,
-            (event.click.pos[1] + face[1] + y_adjust) as f64,
-            (event.click.pos[2] + face[2]) as f64 + 0.5,
+            f64::from(event.click.pos[0].saturating_add(face[0])) + 0.5,
+            f64::from(event.click.pos[1].saturating_add(face[1]).saturating_add(y_adjust)),
+            f64::from(event.click.pos[2].saturating_add(face[2])) + 0.5,
         ];
 
         if self
@@ -360,14 +371,27 @@ impl QuickVillagerModule {
             return None;
         }
 
+        if clicked_stack.item().id(host) != "minecraft:player_head" {
+            return None;
+        }
         let mut summon_nbt = payload.entity_nbt;
         if payload.data_version > 0 {
             match host.upgrade_entity_nbt(payload.data_version, summon_nbt.clone()) {
                 Ok(upgraded) => summon_nbt = upgraded,
-                Err(NbtUpgradeError::NegativeVersion(_))
-                | Err(NbtUpgradeError::FutureVersion(_)) => {
-                    // Older test harnesses or future custom markers: reject future corrupt tags unless 0.
-                    log::debug!("QuickVillager skipped NBT upgrade for version {}", payload.data_version);
+                Err(err @ NbtUpgradeError::NegativeVersion(_))
+                | Err(err @ NbtUpgradeError::FutureVersion(_)) => {
+                    let _ = player.tell(
+                        host,
+                        text::error(
+                            &general.message_prefix,
+                            i18n::fmt_for_player(
+                                player.uuid(),
+                                "quick_villager.corrupt_item",
+                                &[("err", &format!("{err:?}"))],
+                            ),
+                        ),
+                    );
+                    return None;
                 }
                 Err(err) => {
                     let _ = player.tell(
@@ -388,7 +412,7 @@ impl QuickVillagerModule {
 
         // Exact hand slot resolution for atomic consume-before-summon.
         let slot = match hand {
-            Hand::Main => player.selected_slot(host)? as u32,
+            Hand::Main => u32::try_from(player.selected_slot(host)?).ok().filter(|s| *s < 9)?,
             Hand::Off => 40u32,
         };
         let is_creative = player.is_creative(host).unwrap_or(false);
@@ -415,7 +439,15 @@ impl QuickVillagerModule {
             Some(eid) => Some(eid),
             None => {
                 if should_consume {
-                    let _ = player.set_inventory_slot(host, slot, Some(orig_slot_stack));
+                    if player.set_inventory_slot(host, slot, Some(orig_slot_stack.clone())).is_err()
+                        && player.give_stack(host, orig_slot_stack.clone()).is_err()
+                        && let Err(err) = player.drop_stack(host, orig_slot_stack, false)
+                    {
+                        log::error!(
+                            "[akai] QuickVillager failed to restore head after summon failure for {:032x}: {err:?}",
+                            player.uuid()
+                        );
+                    }
                 } else {
                     let _ = clicked_stack;
                 }
