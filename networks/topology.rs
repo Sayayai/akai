@@ -257,6 +257,82 @@ impl NetworkRoot {
         self.nodes.contains(coord)
     }
 
+    #[inline]
+    fn register_node_by_type(
+        &mut self,
+        coord: BlockCoord,
+        node_type: NodeType,
+        graph: &NetworkGraph,
+    ) {
+        self.nodes.insert(coord);
+        if node_type.counts_as_network_node() {
+            self.counted_nodes += 1;
+        }
+        match node_type {
+            NodeType::Controller => {}
+            NodeType::Bridge => self.bridges.push(coord),
+            NodeType::StorageMonitor => self.storage_monitors.push(coord),
+            NodeType::InputOnlyMonitor => self.input_only_monitors.push(coord),
+            NodeType::OutputOnlyMonitor => self.output_only_monitors.push(coord),
+            NodeType::Grid | NodeType::VisualGrid | NodeType::HangingGrid => self.grids.push(coord),
+            NodeType::Cell => self.cells.push(coord),
+            NodeType::CellDrive => self.cell_drives.push(coord),
+            NodeType::EnderDrive => self.ender_drives.push(coord),
+            NodeType::Import | NodeType::AdvancedImport => self.imports.push(coord),
+            NodeType::Export | NodeType::AdvancedExport => self.exports.push(coord),
+            NodeType::Pusher => self.pushers.push(coord),
+            NodeType::Grabber | NodeType::SmartGrabber => self.grabbers.push(coord),
+            NodeType::Purger | NodeType::AdvancedPurger => self.purgers.push(coord),
+            NodeType::Vacuum | NodeType::AdvancedVacuum => self.vacuums.push(coord),
+            NodeType::GreedyBlock | NodeType::AdvancedGreedyBlock => self.greedy_blocks.push(coord),
+            NodeType::Crafter => self.crafters.push(coord),
+            NodeType::Encoder => self.encoders.push(coord),
+            NodeType::Decoder => self.decoders.push(coord),
+            NodeType::PowerNode => {
+                if let Some(machine) = graph.machines.get(&coord) {
+                    self.root_power = self
+                        .root_power
+                        .saturating_add(machine.power_stored.max(0));
+                    self.root_power_capacity = self
+                        .root_power_capacity
+                        .saturating_add(machine.power_capacity.max(0));
+                }
+                self.power_nodes.push(coord);
+            }
+            NodeType::PowerOutlet => self.power_outlets.push(coord),
+            NodeType::LinePowerOutlet => self.line_power_outlets.push(coord),
+            NodeType::Cutter
+            | NodeType::Paster
+            | NodeType::Offsetter
+            | NodeType::DueMachine => self.aux_machines.push(coord),
+            NodeType::PowerDisplay => self.power_displays.push(coord),
+            NodeType::WirelessTransmitter | NodeType::AdvancedWirelessTransmitter => {
+                self.wireless_transmitters.push(coord);
+            }
+            NodeType::WirelessReceiver => self.wireless_receivers.push(coord),
+            NodeType::Transfer | NodeType::TransferPusher | NodeType::TransferGrabber => {
+                self.transfers.push(coord);
+            }
+            NodeType::LineTransfer
+            | NodeType::LineTransferPusher
+            | NodeType::LineTransferGrabber
+            | NodeType::LineTransferVanillaPusher
+            | NodeType::LineTransferVanillaGrabber => {
+                self.line_transfers.push(coord);
+            }
+            NodeType::ChainGrabber | NodeType::ChainPusher | NodeType::ChainTransceiver => {
+                self.chain_machines.push(coord);
+            }
+            NodeType::AssemblyDrive => self.assembly_drives.push(coord),
+            NodeType::AssemblyWorkshop => self.assembly_workshops.push(coord),
+            NodeType::FlowViewer => self.flow_viewers.push(coord),
+            NodeType::QuantumManager | NodeType::DrawerManager | NodeType::CrafterManager => {
+                self.managers.push(coord);
+            }
+            _ => {}
+        }
+    }
+
     fn register_node(&mut self, coord: BlockCoord, machine: &NetworkMachineData) {
         self.nodes.insert(coord.clone());
         if machine.node_type.counts_as_network_node() {
@@ -330,6 +406,52 @@ impl NetworkRoot {
 
 /// Central world-level graph of placed NetworksExpansion machines, wireless links,
 /// discovered network caches, reverse node-to-controller lookup, and item flow tracking.
+/// 16x16x16 subchunk spatial index: `Option<NodeType>` is 1 byte, so an entire subchunk
+/// fits in 4 KB (L1 cache friendly) and gives O(1) zero-hash neighbor lookup during BFS.
+#[derive(Clone, Debug)]
+struct SubchunkGrid {
+    cells: Box<[Option<NodeType>; 4096]>,
+    count: u16,
+}
+
+impl SubchunkGrid {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            cells: Box::new([None; 4096]),
+            count: 0,
+        }
+    }
+
+    #[inline(always)]
+    fn local_index(x: i32, y: i32, z: i32) -> usize {
+        (((x & 15) as usize) << 8) | (((y & 15) as usize) << 4) | ((z & 15) as usize)
+    }
+
+    #[inline(always)]
+    fn chunk_key(c: BlockCoord) -> (super::types::DimKey, i32, i32, i32) {
+        (c.dim, c.x >> 4, c.y >> 4, c.z >> 4)
+    }
+
+    #[inline]
+    fn set(&mut self, x: i32, y: i32, z: i32, nt: NodeType) {
+        let idx = Self::local_index(x, y, z);
+        if self.cells[idx].is_none() {
+            self.count += 1;
+        }
+        self.cells[idx] = Some(nt);
+    }
+
+    #[inline]
+    fn remove(&mut self, x: i32, y: i32, z: i32) -> bool {
+        let idx = Self::local_index(x, y, z);
+        if self.cells[idx].take().is_some() {
+            self.count = self.count.saturating_sub(1);
+        }
+        self.count == 0
+    }
+}
+
 /// Stack-inline controller list: 99.9% of nodes belong to a single controller (zero heap alloc).
 #[derive(Clone, Debug)]
 enum ControllerList {
@@ -399,12 +521,18 @@ impl ControllerList {
 pub struct NetworkGraph {
     pub machines: FxHashMap<BlockCoord, NetworkMachineData>,
     pub wireless_links: FxHashMap<BlockCoord, BlockCoord>,
+    /// 16x16x16 subchunk spatial index for zero-hash O(1) neighbor lookup in BFS.
+    subchunks: FxHashMap<(super::types::DimKey, i32, i32, i32), SubchunkGrid>,
     roots_cache: FxHashMap<BlockCoord, NetworkRoot>,
     node_to_controller: FxHashMap<BlockCoord, ControllerList>,
     controllers_index: FxHashSet<BlockCoord>,
     wireless_rx_to_tx: FxHashMap<BlockCoord, Vec<BlockCoord>>,
     pub flow_tracker: ItemFlowTracker,
     pub max_nodes: usize,
+    /// Coordinates of machines placed/modified since last incremental DB flush.
+    pub dirty_machines: FxHashSet<BlockCoord>,
+    /// Coordinates of machines removed since last incremental DB flush.
+    pub deleted_machines: FxHashSet<BlockCoord>,
 }
 
 impl Default for NetworkGraph {
@@ -422,12 +550,15 @@ impl NetworkGraph {
         Self {
             machines: FxHashMap::default(),
             wireless_links: FxHashMap::default(),
+            subchunks: FxHashMap::default(),
             roots_cache: FxHashMap::default(),
             node_to_controller: FxHashMap::default(),
             controllers_index: FxHashSet::default(),
             wireless_rx_to_tx: FxHashMap::default(),
             flow_tracker: ItemFlowTracker::new(),
             max_nodes,
+            dirty_machines: FxHashSet::default(),
+            deleted_machines: FxHashSet::default(),
         }
     }
 
@@ -435,7 +566,15 @@ impl NetworkGraph {
     pub fn place_machine(&mut self, data: NetworkMachineData) {
         let coord = data.coord;
         let new_type = data.node_type;
-        if let Some(prev) = self.machines.insert(coord, data) {
+        self.dirty_machines.insert(coord);
+        self.deleted_machines.remove(&coord);
+        let ck = SubchunkGrid::chunk_key(coord);
+        self.subchunks
+            .entry(ck)
+            .or_insert_with(SubchunkGrid::new)
+            .set(coord.x, coord.y, coord.z, new_type);
+
+        let had_prev = if let Some(prev) = self.machines.insert(coord, data) {
             if prev.node_type == NodeType::Controller && new_type != NodeType::Controller {
                 self.controllers_index.remove(&coord);
                 self.flow_tracker.clear_controller(&coord);
@@ -451,10 +590,91 @@ impl NetworkGraph {
                     self.invalidate_near(&old_rx);
                 }
             }
-        }
+            true
+        } else {
+            false
+        };
+
         if new_type == NodeType::Controller {
             self.controllers_index.insert(coord);
+            self.invalidate_near(&coord);
+            return;
         }
+
+        // O(1) Incremental Attach fast path:
+        // If placing a brand-new standard node whose 6-way neighbors all belong to the exact same
+        // single cached controller (no wireless, no uncached adjacent nodes, no conflict/truncation),
+        // register it directly into the cached NetworkRoot without triggering a full BFS rebuild!
+        if !had_prev
+            && !new_type.is_wireless_transmitter()
+            && new_type != NodeType::WirelessReceiver
+            && !self.roots_cache.is_empty()
+        {
+            let mut single_ctrl: Option<BlockCoord> = None;
+            let mut can_incremental = true;
+            for n in coord.neighbors_6() {
+                if let Some(ctrls) = self.node_to_controller.get(&n) {
+                    match ctrls {
+                        ControllerList::One(c) => match single_ctrl {
+                            None => single_ctrl = Some(*c),
+                            Some(prev_c) if prev_c == *c => {}
+                            Some(_) => {
+                                can_incremental = false;
+                                break;
+                            }
+                        },
+                        ControllerList::Many(_) => {
+                            can_incremental = false;
+                            break;
+                        }
+                    }
+                } else if self.machines.contains_key(&n) {
+                    // Neighbor is an uncached machine (could bridge an undiscovered island or controller)
+                    can_incremental = false;
+                    break;
+                }
+            }
+
+            if can_incremental {
+                if let Some(ctrl) = single_ctrl {
+                    let propagates = new_type.propagates_network();
+                    let is_hanging_leaf = matches!(
+                        new_type,
+                        NodeType::HangingGrid | NodeType::SwitchingMonitor
+                    );
+                    let is_direct_storage = matches!(
+                        new_type,
+                        NodeType::QuantumStorage
+                            | NodeType::NetworksDrawer
+                            | NodeType::SimpleStorageChest
+                    );
+                    if let Some(root) = self.roots_cache.get_mut(&ctrl) {
+                        if !root.has_conflict() && !root.truncated {
+                            let counts = new_type.counts_as_network_node();
+                            if !counts || root.counted_nodes < root.discovered_max_nodes {
+                                if is_direct_storage {
+                                    root.adjacent_storages.push(coord);
+                                    root.adjacent_storages.sort_unstable();
+                                    root.adjacent_storages.dedup();
+                                }
+                                if propagates || is_hanging_leaf {
+                                    if let Some(m) = self.machines.get(&coord) {
+                                        root.register_node(coord, m);
+                                    }
+                                    self.node_to_controller
+                                        .insert(coord, ControllerList::One(ctrl));
+                                }
+                                return;
+                            }
+                        }
+                    }
+                } else {
+                    // Isolated placement touching no cached network — no cache invalidation needed!
+                    return;
+                }
+            }
+        }
+
         self.invalidate_near(&coord);
     }
 
@@ -463,6 +683,16 @@ impl NetworkGraph {
     pub fn remove_machine(&mut self, coord: &BlockCoord) -> Option<NetworkMachineData> {
         let removed = self.machines.remove(coord);
         self.controllers_index.remove(coord);
+        if removed.is_some() {
+            self.dirty_machines.remove(coord);
+            self.deleted_machines.insert(*coord);
+            let ck = SubchunkGrid::chunk_key(*coord);
+            if let Some(grid) = self.subchunks.get_mut(&ck) {
+                if grid.remove(coord.x, coord.y, coord.z) {
+                    self.subchunks.remove(&ck);
+                }
+            }
+        }
 
         let mut wireless_peers = Vec::new();
         if let Some(target) = self.wireless_links.remove(coord) {
@@ -640,6 +870,11 @@ impl NetworkGraph {
     }
 
     /// Clears all cached network roots and the reverse node-to-controller index.
+    pub fn clear_dirty(&mut self) {
+        self.dirty_machines.clear();
+        self.deleted_machines.clear();
+    }
+
     pub fn invalidate_all(&mut self) {
         self.roots_cache.clear();
         self.node_to_controller.clear();
@@ -922,13 +1157,27 @@ pub fn discover_network(
     let est = graph.machines.len().min(max_nodes).min(4096);
     let mut queue: VecDeque<(BlockCoord, NodeType)> = VecDeque::with_capacity(est.min(512).max(16));
     let has_wireless = !graph.wireless_links.is_empty();
+    let use_subchunks = !graph.subchunks.is_empty() && graph.subchunks.len() <= graph.machines.len();
     root.nodes.reserve(est);
 
-    root.register_node(*controller_coord, controller_machine);
-    queue.push_back((*controller_coord, controller_machine.node_type));
+    // Per-subchunk 4096-bit visited bitset (`[u64; 64]` = 512 bytes, L1-cache resident!)
+    let mut visited_bits: FxHashMap<(super::types::DimKey, i32, i32, i32), [u64; 64]> =
+        FxHashMap::with_capacity_and_hasher(graph.subchunks.len().max(4), Default::default());
+
+    let ctrl = *controller_coord;
+    root.register_node(ctrl, controller_machine);
+    if use_subchunks {
+        let ck = SubchunkGrid::chunk_key(ctrl);
+        let li = SubchunkGrid::local_index(ctrl.x, ctrl.y, ctrl.z);
+        visited_bits.entry(ck).or_insert([0u64; 64])[li >> 6] |= 1u64 << (li & 63);
+    }
+    queue.push_back((ctrl, controller_machine.node_type));
+
+    // Cache the most recently accessed subchunk grid to avoid repeated FxHashMap probes on intra-chunk neighbors
+    let mut cached_ck: Option<(super::types::DimKey, i32, i32, i32)> = None;
+    let mut cached_grid: Option<&SubchunkGrid> = None;
 
     while let Some((current_coord, current_type)) = queue.pop_front() {
-        // Stack-allocated 6-way neighbors + optional wireless link target (zero heap alloc).
         let n6 = current_coord.neighbors_6();
         let mut candidates = [n6[0], n6[1], n6[2], n6[3], n6[4], n6[5], current_coord];
         let mut cand_len: usize = 6;
@@ -952,19 +1201,42 @@ pub fn discover_network(
         }
 
         for &next_coord in &candidates[..cand_len] {
-            // Fast skip: already discovered in this network (avoids touching `graph.machines`).
-            if root.nodes.contains(&next_coord) {
-                continue;
-            }
-
-            let Some(next_machine) = graph.machines.get(&next_coord) else {
-                continue;
+            let next_type = if use_subchunks {
+                let ck = SubchunkGrid::chunk_key(next_coord);
+                let li = SubchunkGrid::local_index(next_coord.x, next_coord.y, next_coord.z);
+                let grid_opt = if cached_ck == Some(ck) {
+                    cached_grid
+                } else {
+                    let g = graph.subchunks.get(&ck);
+                    cached_ck = Some(ck);
+                    cached_grid = g;
+                    g
+                };
+                let Some(grid) = grid_opt else {
+                    continue;
+                };
+                let Some(nt) = grid.cells[li] else {
+                    continue;
+                };
+                let bits = visited_bits.entry(ck).or_insert([0u64; 64]);
+                let word = &mut bits[li >> 6];
+                let mask = 1u64 << (li & 63);
+                if (*word & mask) != 0 {
+                    continue;
+                }
+                *word |= mask;
+                nt
+            } else {
+                if root.nodes.contains(&next_coord) {
+                    continue;
+                }
+                let Some(next_machine) = graph.machines.get(&next_coord) else {
+                    continue;
+                };
+                next_machine.node_type
             };
 
-            let next_type = next_machine.node_type;
-
-            // Detect conflicting controllers without merging or traversing through them.
-            if next_type == NodeType::Controller && next_coord != *controller_coord {
+            if next_type == NodeType::Controller && next_coord != ctrl {
                 if !root.conflicting_controllers.contains(&next_coord) {
                     root.conflicting_controllers.push(next_coord);
                 }
@@ -994,7 +1266,7 @@ pub fn discover_network(
                 return root;
             }
 
-            root.register_node(next_coord, next_machine);
+            root.register_node_by_type(next_coord, next_type, graph);
 
             if propagates {
                 queue.push_back((next_coord, next_type));
@@ -1275,16 +1547,25 @@ mod tests {
         assert_eq!(graph.controller_for_node(&bridge1), Some(&ctrl1));
         assert_eq!(graph.controller_for_node(&bridge2), Some(&ctrl2));
 
-        // Placing a new block adjacent to bridge1 invalidates ctrl1 but keeps ctrl2 cached.
+        // Placing a new block adjacent to bridge1 incrementally attaches in O(1) without invalidating ctrl1 or ctrl2.
         let new_cell = coord(2, 64, 0);
         graph.place_machine(machine(new_cell.clone(), "NTW_CELL", NodeType::Cell));
 
+        assert!(graph.get_cached_root(&ctrl1).is_some());
+        assert!(graph.get_cached_root(&ctrl1).unwrap().contains(&new_cell));
+        assert_eq!(graph.controller_for_node(&new_cell), Some(&ctrl1));
+        assert!(graph.get_cached_root(&ctrl2).is_some());
+        assert_eq!(graph.controller_for_node(&bridge2), Some(&ctrl2));
+
+        // Removing new_cell invalidates ctrl1 while keeping ctrl2 cached.
+        graph.remove_machine(&new_cell);
         assert!(graph.get_cached_root(&ctrl1).is_none());
         assert!(graph.controller_for_node(&bridge1).is_none());
         assert!(graph.get_cached_root(&ctrl2).is_some());
         assert_eq!(graph.controller_for_node(&bridge2), Some(&ctrl2));
 
-        // Re-discovering ctrl1 includes new_cell.
+        // Re-placing and re-discovering ctrl1 includes new_cell.
+        graph.place_machine(machine(new_cell.clone(), "NTW_CELL", NodeType::Cell));
         let root1 = graph.get_or_discover_root(&ctrl1).unwrap();
         assert!(root1.contains(&new_cell));
         assert_eq!(graph.controller_for_node(&new_cell), Some(&ctrl1));

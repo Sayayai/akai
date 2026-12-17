@@ -1896,6 +1896,290 @@ impl NetworksDatabase {
         Ok(written)
     }
 
+
+    /// Incrementally flushes ONLY dirty/deleted machines, quantums, drawers, and cells in a
+    /// single SQLite transaction (orders of magnitude faster than full-world flush on mega-bases).
+    pub fn flush_dirty_batch(
+        &self,
+        graph: &super::topology::NetworkGraph,
+        storage: &super::storage::StorageRegistry,
+        ts: i64,
+    ) -> Result<usize, String> {
+        if graph.dirty_machines.is_empty()
+            && graph.deleted_machines.is_empty()
+            && !storage.has_dirty()
+        {
+            return Ok(0);
+        }
+
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("flush_dirty_batch begin tx: {e}"))?;
+        let mut written = 0usize;
+
+        if !graph.deleted_machines.is_empty() {
+            let mut del_stmt = tx
+                .prepare_cached("DELETE FROM ne_blocks WHERE dim=?1 AND x=?2 AND y=?3 AND z=?4")
+                .map_err(|e| format!("flush_dirty prepare del ne_blocks: {e}"))?;
+            for coord in &graph.deleted_machines {
+                del_stmt
+                    .execute(params![coord.dim.as_str(), coord.x, coord.y, coord.z])
+                    .map_err(|e| format!("flush_dirty exec del ne_blocks: {e}"))?;
+                written += 1;
+            }
+        }
+
+        if !graph.dirty_machines.is_empty() {
+            let mut stmt = tx
+                .prepare_cached(
+                    "INSERT INTO ne_blocks (
+                        dim, x, y, z, item_id, node_type, owner_uuid, facing,
+                        filter_mode, match_option, access_mode, template_json,
+                        max_distance, tick_interval, power_stored, power_capacity,
+                        power_rate, custom_amount, transport_mode, work_mode,
+                        extra_json, updated_at
+                    ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)
+                    ON CONFLICT(dim, x, y, z) DO UPDATE SET
+                        item_id=excluded.item_id, node_type=excluded.node_type,
+                        owner_uuid=excluded.owner_uuid, facing=excluded.facing,
+                        filter_mode=excluded.filter_mode, match_option=excluded.match_option,
+                        access_mode=excluded.access_mode, template_json=excluded.template_json,
+                        max_distance=excluded.max_distance, tick_interval=excluded.tick_interval,
+                        power_stored=excluded.power_stored, power_capacity=excluded.power_capacity,
+                        power_rate=excluded.power_rate, custom_amount=excluded.custom_amount,
+                        transport_mode=excluded.transport_mode, work_mode=excluded.work_mode,
+                        extra_json=excluded.extra_json, updated_at=excluded.updated_at",
+                )
+                .map_err(|e| format!("flush_dirty prepare ne_blocks: {e}"))?;
+            let mut node_type_cache: super::types::FxHashMap<NodeType, String> =
+                super::types::FxHashMap::default();
+            for coord in &graph.dirty_machines {
+                let Some(m) = graph.machines.get(coord) else {
+                    continue;
+                };
+                let node_type_s = node_type_cache.entry(m.node_type).or_insert_with(|| {
+                    serde_json::to_string(&m.node_type)
+                        .unwrap_or_default()
+                        .trim_matches('"')
+                        .to_string()
+                });
+                let facing_s = match m.facing {
+                    Facing::North => "north",
+                    Facing::South => "south",
+                    Facing::East => "east",
+                    Facing::West => "west",
+                    Facing::Up => "up",
+                    Facing::Down => "down",
+                };
+                let filter_s = match m.filter_mode {
+                    FilterMode::Whitelist => "whitelist",
+                    FilterMode::Blacklist => "blacklist",
+                };
+                let match_s = match m.match_option {
+                    MatchOption::Exact => "exact",
+                    MatchOption::MaterialOnly => "material_only",
+                    MatchOption::CustomIdOrMaterial => "custom_id_or_material",
+                    MatchOption::IgnoreLore => "ignore_lore",
+                };
+                let access_s = match m.access_mode {
+                    AccessMode::ReadWrite => "read_write",
+                    AccessMode::InputOnly => "input_only",
+                    AccessMode::OutputOnly => "output_only",
+                    AccessMode::Locked => "locked",
+                };
+                let tm_s = match m.transport_mode {
+                    super::types::TransferDirection::Push => "push",
+                    super::types::TransferDirection::Grab => "grab",
+                    super::types::TransferDirection::Both => "both",
+                };
+                let wm_s = match m.work_mode {
+                    WorkMode::RoundRobin => "round_robin",
+                    WorkMode::Priority => "priority",
+                    WorkMode::Balanced => "balanced",
+                };
+                let tpl_s: std::borrow::Cow<'static, str> = if m.template_items.is_empty() {
+                    std::borrow::Cow::Borrowed("[]")
+                } else {
+                    std::borrow::Cow::Owned(
+                        serde_json::to_string(&m.template_items).unwrap_or_else(|_| "[]".into()),
+                    )
+                };
+                let extra_s: std::borrow::Cow<'static, str> =
+                    if m.extra.as_object().is_some_and(|o| o.is_empty()) {
+                        std::borrow::Cow::Borrowed("{}")
+                    } else {
+                        std::borrow::Cow::Owned(
+                            serde_json::to_string(&m.extra).unwrap_or_else(|_| "{}".into()),
+                        )
+                    };
+                stmt.execute(params![
+                    m.coord.dim.as_str(),
+                    m.coord.x,
+                    m.coord.y,
+                    m.coord.z,
+                    m.item_id.as_str(),
+                    node_type_s.as_str(),
+                    m.owner_uuid.as_deref(),
+                    facing_s,
+                    filter_s,
+                    match_s,
+                    access_s,
+                    tpl_s.as_ref(),
+                    m.max_distance,
+                    m.tick_interval,
+                    m.power_stored,
+                    m.power_capacity,
+                    m.power_rate,
+                    m.custom_amount,
+                    tm_s,
+                    wm_s,
+                    extra_s.as_ref(),
+                    ts,
+                ])
+                .map_err(|e| format!("flush_dirty exec ne_blocks: {e}"))?;
+                written += 1;
+            }
+        }
+
+        if !storage.dirty_quantums.is_empty() {
+            let mut stmt = tx
+                .prepare_cached(
+                    "INSERT INTO ne_quantum_storage (
+                        dim, x, y, z, item_key_json, amount, limit_amount,
+                        void_excess, locked, supports_custom_max, updated_at
+                    ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+                    ON CONFLICT(dim, x, y, z) DO UPDATE SET
+                        item_key_json=excluded.item_key_json, amount=excluded.amount,
+                        limit_amount=excluded.limit_amount, void_excess=excluded.void_excess,
+                        locked=excluded.locked, supports_custom_max=excluded.supports_custom_max,
+                        updated_at=excluded.updated_at",
+                )
+                .map_err(|e| format!("flush_dirty prepare ne_quantum_storage: {e}"))?;
+            for coord in &storage.dirty_quantums {
+                let Some(qs) = storage.quantum_storages.get(coord) else {
+                    continue;
+                };
+                let item_json = qs
+                    .item
+                    .as_ref()
+                    .and_then(|k| serde_json::to_string(k).ok());
+                stmt.execute(params![
+                    coord.dim.as_str(),
+                    coord.x,
+                    coord.y,
+                    coord.z,
+                    item_json.as_deref(),
+                    qs.amount,
+                    qs.limit,
+                    i32::from(qs.void_excess),
+                    i32::from(qs.locked),
+                    i32::from(qs.supports_custom_max),
+                    ts,
+                ])
+                .map_err(|e| format!("flush_dirty exec ne_quantum_storage: {e}"))?;
+                written += 1;
+            }
+        }
+
+        if !storage.dirty_drawers.is_empty() {
+            let mut stmt = tx
+                .prepare_cached(
+                    "INSERT INTO ne_drawers (
+                        drawer_id, dim, x, y, z, tier, size_type, max_each,
+                        void_excess, locked, slots_json, updated_at
+                    ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+                    ON CONFLICT(dim, x, y, z) DO UPDATE SET
+                        tier=excluded.tier, size_type=excluded.size_type,
+                        max_each=excluded.max_each, void_excess=excluded.void_excess,
+                        locked=excluded.locked, slots_json=excluded.slots_json,
+                        updated_at=excluded.updated_at",
+                )
+                .map_err(|e| format!("flush_dirty prepare ne_drawers: {e}"))?;
+            for coord in &storage.dirty_drawers {
+                let Some(drawer) = storage.drawers.get(coord) else {
+                    continue;
+                };
+                let drawer_id = format!("drawer:{}", coord.key_string());
+                let slots_opt: Vec<Option<&super::types::StoredItemStack>> =
+                    drawer.slots.iter().map(Some).collect();
+                let slots_json = serde_json::to_string(&slots_opt).unwrap_or_else(|_| "[]".into());
+                stmt.execute(params![
+                    drawer_id,
+                    coord.dim.as_str(),
+                    coord.x,
+                    coord.y,
+                    coord.z,
+                    i32::from(drawer.unit_type.tier()),
+                    drawer.unit_type.max_types() as i32,
+                    drawer.unit_type.max_each(),
+                    i32::from(drawer.void_excess),
+                    i32::from(drawer.locked),
+                    slots_json,
+                    ts,
+                ])
+                .map_err(|e| format!("flush_dirty exec ne_drawers: {e}"))?;
+                written += 1;
+            }
+        }
+
+        if !storage.dirty_cells.is_empty() {
+            let mut stmt = tx
+                .prepare_cached(
+                    "INSERT INTO ne_cells (
+                        cell_uuid, tier, max_types, max_total_amount, void_excess,
+                        owner_uuid, items_json, updated_at
+                    ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+                    ON CONFLICT(cell_uuid) DO UPDATE SET
+                        tier=excluded.tier, max_types=excluded.max_types,
+                        max_total_amount=excluded.max_total_amount, void_excess=excluded.void_excess,
+                        owner_uuid=COALESCE(excluded.owner_uuid, ne_cells.owner_uuid),
+                        items_json=excluded.items_json, updated_at=excluded.updated_at",
+                )
+                .map_err(|e| format!("flush_dirty prepare ne_cells: {e}"))?;
+            for uuid in &storage.dirty_cells {
+                let Some(cell) = storage.cells.get(uuid) else {
+                    continue;
+                };
+                let tier_i = match cell.tier {
+                    super::storage::CellTier::T1 => 1,
+                    super::storage::CellTier::T2 => 2,
+                    super::storage::CellTier::T3 => 3,
+                    super::storage::CellTier::T4 => 4,
+                    super::storage::CellTier::T5 => 5,
+                    super::storage::CellTier::T6 => 6,
+                    super::storage::CellTier::T7 => 7,
+                    super::storage::CellTier::T8 => 8,
+                    super::storage::CellTier::T9 => 9,
+                    super::storage::CellTier::T10 => 10,
+                    super::storage::CellTier::T11 => 11,
+                    super::storage::CellTier::T12 => 12,
+                    super::storage::CellTier::T13 => 13,
+                    super::storage::CellTier::T14 => 14,
+                    super::storage::CellTier::T15 => 15,
+                    super::storage::CellTier::Unlimited => 16,
+                };
+                let items_json = serde_json::to_string(&cell.items).unwrap_or_else(|_| "[]".into());
+                stmt.execute(params![
+                    uuid.as_str(),
+                    tier_i,
+                    cell.max_types as i32,
+                    cell.max_total_amount,
+                    i32::from(cell.void_excess),
+                    Option::<&str>::None,
+                    items_json,
+                    ts,
+                ])
+                .map_err(|e| format!("flush_dirty exec ne_cells: {e}"))?;
+                written += 1;
+            }
+        }
+
+        tx.commit()
+            .map_err(|e| format!("flush_dirty_batch commit: {e}"))?;
+        Ok(written)
+    }
+
     /// Returns row counts for all tables and the active schema version.
     pub fn stats(&self) -> Result<DatabaseStats, String> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());

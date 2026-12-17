@@ -815,69 +815,72 @@ fn strip_color_codes_into<'a>(s: &'a str, scratch: &'a mut String) -> &'a str {
     scratch.as_str()
 }
 
-#[inline]
-fn is_legacy_format_byte(b: u8) -> bool {
-    matches!(
-        b,
-        b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F' | b'k'..=b'o' | b'K'..=b'O' | b'r' | b'R' | b'x' | b'X'
-    )
+/// Cached normalized search metadata per `ItemKey::fingerprint` (thread-local, lock-free, bounded).
+struct CachedSearchMeta {
+    clean_lower: String,
+    pinyin_full: String,
+    pinyin_initials: String,
+    has_cjk: bool,
 }
 
-/// Zero-allocation byte-level comparator stripping `§x` (`0xC2 0xA7 x`) / `&x` codes on-the-fly
-/// and comparing UTF-8 bytes with ASCII case-folding (preserves exact char lexical order for UTF-8!).
+thread_local! {
+    static SEARCH_META_CACHE: std::cell::RefCell<super::types::FxHashMap<u64, CachedSearchMeta>> =
+        std::cell::RefCell::new(super::types::FxHashMap::default());
+}
+
 #[inline]
-fn cmp_stripped_ascii_ci(a: &str, b: &str) -> std::cmp::Ordering {
-    let ab = a.as_bytes();
-    let bb = b.as_bytes();
-    let mut i = 0usize;
-    let mut j = 0usize;
-    let alen = ab.len();
-    let blen = bb.len();
-    loop {
-        while i < alen {
-            if ab[i] == b'&' && i + 1 < alen && is_legacy_format_byte(ab[i + 1]) {
-                i += 2;
-                continue;
-            }
-            if ab[i] == 0xC2 && i + 2 < alen && ab[i + 1] == 0xA7 && is_legacy_format_byte(ab[i + 2]) {
-                i += 3;
-                continue;
-            }
-            break;
+fn get_or_build_search_meta<R>(
+    key: &ItemKey,
+    f: impl FnOnce(&CachedSearchMeta) -> R,
+) -> R {
+    SEARCH_META_CACHE.with(|cell| {
+        let mut map = cell.borrow_mut();
+        if let Some(meta) = map.get(&key.fingerprint) {
+            return f(meta);
         }
-        while j < blen {
-            if bb[j] == b'&' && j + 1 < blen && is_legacy_format_byte(bb[j + 1]) {
-                j += 2;
-                continue;
-            }
-            if bb[j] == 0xC2 && j + 2 < blen && bb[j + 1] == 0xA7 && is_legacy_format_byte(bb[j + 2]) {
-                j += 3;
-                continue;
-            }
-            break;
+        if map.len() >= 65_536 {
+            map.clear();
         }
-        match (i < alen, j < blen) {
-            (false, false) => return std::cmp::Ordering::Equal,
-            (false, true) => return std::cmp::Ordering::Less,
-            (true, false) => return std::cmp::Ordering::Greater,
-            (true, true) => {
-                let ca = ab[i].to_ascii_lowercase();
-                let cb = bb[j].to_ascii_lowercase();
-                if ca != cb {
-                    return ca.cmp(&cb);
+        let raw = key.display_name.as_deref().unwrap_or(
+            key.custom_item_id.as_deref().unwrap_or(key.item_id.as_ref()),
+        );
+        let clean = strip_color_codes(raw);
+        let clean_lower = clean.to_ascii_lowercase();
+        let mut pinyin_full = String::new();
+        let mut pinyin_initials = String::new();
+        let mut has_cjk = false;
+        if !clean.is_ascii() {
+            for ch in clean.chars() {
+                if ch.is_ascii_alphanumeric() {
+                    let lo = ch.to_ascii_lowercase();
+                    pinyin_full.push(lo);
+                    pinyin_initials.push(lo);
+                } else if ('\u{4E00}'..='\u{9FFF}').contains(&ch) {
+                    has_cjk = true;
+                    if let Some(py) = lookup_char_pinyin(ch) {
+                        pinyin_full.push_str(py);
+                        if let Some(&first) = py.as_bytes().first() {
+                            pinyin_initials.push(first as char);
+                        }
+                    }
                 }
-                i += 1;
-                j += 1;
             }
         }
-    }
+        let meta = CachedSearchMeta {
+            clean_lower,
+            pinyin_full,
+            pinyin_initials,
+            has_cjk,
+        };
+        let r = f(&meta);
+        map.insert(key.fingerprint, meta);
+        r
+    })
 }
 
 #[derive(Default)]
 struct SearchScratch {
     clean: String,
-    full: String,
-    initials: String,
 }
 
 impl GridSearchEngine {
@@ -910,16 +913,19 @@ impl GridSearchEngine {
                     return true;
                 }
             }
-            if let Some(dn) = &key.display_name {
-                let clean = strip_color_codes_into(dn, &mut scratch.clean);
-                if contains_ascii_ci(clean, qb) {
-                    return true;
-                }
-                if self.enable_pinyin_search && !clean.is_ascii() {
-                    if to_pinyin_matches_ascii_lower(clean, q_lower, &mut scratch.full, &mut scratch.initials) {
+            if key.display_name.is_some() {
+                let _ = scratch;
+                let enable_py = self.enable_pinyin_search;
+                return get_or_build_search_meta(key, |meta| {
+                    if meta.clean_lower.contains(q_lower) {
                         return true;
                     }
-                }
+                    if enable_py && meta.has_cjk {
+                        return meta.pinyin_initials.contains(q_lower)
+                            || meta.pinyin_full.contains(q_lower);
+                    }
+                    false
+                });
             }
             return false;
         }
@@ -978,8 +984,6 @@ impl GridSearchEngine {
 
         let mut scratch = SearchScratch {
             clean: String::with_capacity(64),
-            full: String::with_capacity(64),
-            initials: String::with_capacity(32),
         };
         let mut idxs: Vec<usize> = Vec::with_capacity(items.len().min(256));
         for (idx, s) in items.iter().enumerate() {
@@ -1021,17 +1025,69 @@ impl GridSearchEngine {
                     an.cmp(bn)
                 })
             }),
-            SortOrder::Alphabetical => idxs.sort_by(|&ia, &ib| {
-                let a = &items[ia];
-                let b = &items[ib];
-                let an = a.key.display_name.as_deref().unwrap_or(
-                    a.key.custom_item_id.as_deref().unwrap_or(&a.key.item_id),
-                );
-                let bn = b.key.display_name.as_deref().unwrap_or(
-                    b.key.custom_item_id.as_deref().unwrap_or(&b.key.item_id),
-                );
-                cmp_stripped_ascii_ci(an, bn).then_with(|| b.amount.cmp(&a.amount))
-            }),
+            SortOrder::Alphabetical => {
+                // Pre-populate search meta cache once per matched item, then sort with a single borrow!
+                SEARCH_META_CACHE.with(|cell| {
+                    {
+                        let mut map = cell.borrow_mut();
+                        if map.len() > 65_536 {
+                            map.clear();
+                        }
+                        for &i in &idxs {
+                            let key = &items[i].key;
+                            map.entry(key.fingerprint).or_insert_with(|| {
+                                let raw = key.display_name.as_deref().unwrap_or(
+                                    key.custom_item_id.as_deref().unwrap_or(key.item_id.as_ref()),
+                                );
+                                let clean = strip_color_codes(raw);
+                                let clean_lower = clean.to_ascii_lowercase();
+                                let mut pinyin_full = String::new();
+                                let mut pinyin_initials = String::new();
+                                let mut has_cjk = false;
+                                if !clean.is_ascii() {
+                                    for ch in clean.chars() {
+                                        if ch.is_ascii_alphanumeric() {
+                                            let lo = ch.to_ascii_lowercase();
+                                            pinyin_full.push(lo);
+                                            pinyin_initials.push(lo);
+                                        } else if ('\u{4E00}'..='\u{9FFF}').contains(&ch) {
+                                            has_cjk = true;
+                                            if let Some(py) = lookup_char_pinyin(ch) {
+                                                pinyin_full.push_str(py);
+                                                if let Some(&first) = py.as_bytes().first() {
+                                                    pinyin_initials.push(first as char);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                CachedSearchMeta {
+                                    clean_lower,
+                                    pinyin_full,
+                                    pinyin_initials,
+                                    has_cjk,
+                                }
+                            });
+                        }
+                    }
+                    let map = cell.borrow();
+                    // Build (idx, &str, amount) slice ONCE inside the Ref borrow: ZERO HashMap lookups during O(N log N) sort!
+                    let mut keyed: Vec<(usize, &str, i64)> = Vec::with_capacity(idxs.len());
+                    for &i in &idxs {
+                        let s = &items[i];
+                        let label: &str = match map.get(&s.key.fingerprint) {
+                            Some(m) => m.clean_lower.as_str(),
+                            None => s.key.display_name.as_deref().unwrap_or(
+                                s.key.custom_item_id.as_deref().unwrap_or(s.key.item_id.as_ref()),
+                            ),
+                        };
+                        keyed.push((i, label, s.amount));
+                    }
+                    keyed.sort_unstable_by(|a, b| a.1.cmp(b.1).then_with(|| b.2.cmp(&a.2)));
+                    idxs.clear();
+                    idxs.extend(keyed.into_iter().map(|(i, _, _)| i));
+                });
+            }
             SortOrder::ItemId => idxs.sort_by(|&ia, &ib| {
                 let a = &items[ia];
                 let b = &items[ib];
@@ -1044,6 +1100,191 @@ impl GridSearchEngine {
             }),
         }
         idxs.into_iter().map(|i| items[i].clone()).collect()
+    }
+
+    /// Pagination-aware O(N + k log k) partial-sort variant of [`Self::filter_and_sort`].
+    /// Uses `select_nth_unstable_by` to select ONLY the items visible on `page` (e.g. 36-45 slots)
+    /// and clones only those visible items, returning `(page_items, total_matched_count)`.
+    pub fn filter_and_sort_page(
+        &self,
+        items: &[StoredItemStack],
+        query: Option<&str>,
+        sort: SortOrder,
+        page: usize,
+        page_size: usize,
+    ) -> (Vec<StoredItemStack>, usize) {
+        if page_size == 0 {
+            return (Vec::new(), 0);
+        }
+        let normalized_q = query
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+            .map(|q| {
+                let is_ascii = q.is_ascii();
+                let lower = if is_ascii {
+                    q.to_ascii_lowercase()
+                } else {
+                    q.to_lowercase()
+                };
+                (lower, is_ascii)
+            });
+
+        let mut scratch = SearchScratch {
+            clean: String::with_capacity(64),
+        };
+        let mut idxs: Vec<usize> = Vec::with_capacity(items.len().min(256));
+        for (idx, s) in items.iter().enumerate() {
+            if s.is_empty() {
+                continue;
+            }
+            if let Some((q_lower, is_ascii)) = &normalized_q {
+                if !self.matches_normalized(&s.key, q_lower, *is_ascii, &mut scratch) {
+                    continue;
+                }
+            }
+            idxs.push(idx);
+        }
+
+        let total = idxs.len();
+        if total == 0 {
+            return (Vec::new(), 0);
+        }
+        let start = page.saturating_mul(page_size);
+        if start >= total {
+            return (Vec::new(), total);
+        }
+        let end = (start + page_size).min(total);
+
+        // Helper closure to partial-sort any slice in O(N + k log k)
+        fn select_page<T, F>(slice: &mut [T], start: usize, end: usize, mut cmp: F)
+        where
+            F: FnMut(&T, &T) -> std::cmp::Ordering,
+        {
+            let len = slice.len();
+            if end < len {
+                slice.select_nth_unstable_by(end, &mut cmp);
+            }
+            let prefix = &mut slice[..end];
+            if start > 0 && start < end {
+                prefix.select_nth_unstable_by(start, &mut cmp);
+            }
+            prefix[start..end].sort_unstable_by(cmp);
+        }
+
+        match sort {
+            SortOrder::AmountDesc => {
+                select_page(&mut idxs, start, end, |&ia, &ib| {
+                    let a = &items[ia];
+                    let b = &items[ib];
+                    b.amount.cmp(&a.amount).then_with(|| {
+                        let an = a.key.display_name.as_deref().unwrap_or(
+                            a.key.custom_item_id.as_deref().unwrap_or(&a.key.item_id),
+                        );
+                        let bn = b.key.display_name.as_deref().unwrap_or(
+                            b.key.custom_item_id.as_deref().unwrap_or(&b.key.item_id),
+                        );
+                        an.cmp(bn)
+                    })
+                });
+                let page_out = idxs[start..end].iter().map(|&i| items[i].clone()).collect();
+                (page_out, total)
+            }
+            SortOrder::AmountAsc => {
+                select_page(&mut idxs, start, end, |&ia, &ib| {
+                    let a = &items[ia];
+                    let b = &items[ib];
+                    a.amount.cmp(&b.amount).then_with(|| {
+                        let an = a.key.display_name.as_deref().unwrap_or(
+                            a.key.custom_item_id.as_deref().unwrap_or(&a.key.item_id),
+                        );
+                        let bn = b.key.display_name.as_deref().unwrap_or(
+                            b.key.custom_item_id.as_deref().unwrap_or(&b.key.item_id),
+                        );
+                        an.cmp(bn)
+                    })
+                });
+                let page_out = idxs[start..end].iter().map(|&i| items[i].clone()).collect();
+                (page_out, total)
+            }
+            SortOrder::ItemId => {
+                select_page(&mut idxs, start, end, |&ia, &ib| {
+                    let a = &items[ia];
+                    let b = &items[ib];
+                    a.key
+                        .custom_item_id
+                        .as_deref()
+                        .unwrap_or(&a.key.item_id)
+                        .cmp(b.key.custom_item_id.as_deref().unwrap_or(&b.key.item_id))
+                        .then_with(|| b.amount.cmp(&a.amount))
+                });
+                let page_out = idxs[start..end].iter().map(|&i| items[i].clone()).collect();
+                (page_out, total)
+            }
+            SortOrder::Alphabetical => SEARCH_META_CACHE.with(|cell| {
+                {
+                    let mut map = cell.borrow_mut();
+                    if map.len() > 65_536 {
+                        map.clear();
+                    }
+                    for &i in &idxs {
+                        let key = &items[i].key;
+                        map.entry(key.fingerprint).or_insert_with(|| {
+                            let raw = key.display_name.as_deref().unwrap_or(
+                                key.custom_item_id.as_deref().unwrap_or(key.item_id.as_ref()),
+                            );
+                            let clean = strip_color_codes(raw);
+                            let clean_lower = clean.to_ascii_lowercase();
+                            let mut pinyin_full = String::new();
+                            let mut pinyin_initials = String::new();
+                            let mut has_cjk = false;
+                            if !clean.is_ascii() {
+                                for ch in clean.chars() {
+                                    if ch.is_ascii_alphanumeric() {
+                                        let lo = ch.to_ascii_lowercase();
+                                        pinyin_full.push(lo);
+                                        pinyin_initials.push(lo);
+                                    } else if ('\u{4E00}'..='\u{9FFF}').contains(&ch) {
+                                        has_cjk = true;
+                                        if let Some(py) = lookup_char_pinyin(ch) {
+                                            pinyin_full.push_str(py);
+                                            if let Some(&first) = py.as_bytes().first() {
+                                                pinyin_initials.push(first as char);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            CachedSearchMeta {
+                                clean_lower,
+                                pinyin_full,
+                                pinyin_initials,
+                                has_cjk,
+                            }
+                        });
+                    }
+                }
+                let map = cell.borrow();
+                let mut keyed: Vec<(usize, &str, i64)> = Vec::with_capacity(idxs.len());
+                for &i in &idxs {
+                    let s = &items[i];
+                    let label: &str = match map.get(&s.key.fingerprint) {
+                        Some(m) => m.clean_lower.as_str(),
+                        None => s.key.display_name.as_deref().unwrap_or(
+                            s.key.custom_item_id.as_deref().unwrap_or(s.key.item_id.as_ref()),
+                        ),
+                    };
+                    keyed.push((i, label, s.amount));
+                }
+                select_page(&mut keyed, start, end, |a, b| {
+                    a.1.cmp(b.1).then_with(|| b.2.cmp(&a.2))
+                });
+                let page_out = keyed[start..end]
+                    .iter()
+                    .map(|&(i, _, _)| items[i].clone())
+                    .collect();
+                (page_out, total)
+            }),
+        }
     }
 }
 
@@ -1062,34 +1303,6 @@ pub fn strip_color_codes(s: &str) -> String {
         out.push(c);
     }
     out
-}
-
-#[inline]
-fn to_pinyin_matches_ascii_lower(
-    text: &str,
-    q_lower: &str,
-    full: &mut String,
-    initials: &mut String,
-) -> bool {
-    full.clear();
-    initials.clear();
-    let mut has_cjk = false;
-    for ch in text.chars() {
-        if ch.is_ascii_alphanumeric() {
-            let lower = ch.to_ascii_lowercase();
-            full.push(lower);
-            initials.push(lower);
-        } else if ('\u{4E00}'..='\u{9FFF}').contains(&ch) {
-            has_cjk = true;
-            if let Some(py) = lookup_char_pinyin(ch) {
-                full.push_str(py);
-                if let Some(&first) = py.as_bytes().first() {
-                    initials.push(first as char);
-                }
-            }
-        }
-    }
-    has_cjk && (initials.contains(q_lower) || full.contains(q_lower))
 }
 
 #[inline]

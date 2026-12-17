@@ -1375,11 +1375,103 @@ pub struct StorageRegistry {
     pub network_cells: FxHashMap<BlockCoord, NetworkCellState>,
     pub simple_chests: FxHashMap<BlockCoord, SimpleStorageChestState>,
     pub vanilla_containers: FxHashMap<BlockCoord, VanillaContainerSnapshot>,
+    /// O(1) verified deposit hint: `(net_sig, item_fingerprint) -> (slice_idx, coord)` for QuantumStorage.
+    #[serde(skip)]
+    quantum_hint: FxHashMap<(u64, u64), (usize, BlockCoord)>,
+    /// O(1) verified deposit hint: `(net_sig, item_fingerprint) -> (slice_idx, coord)` for Drawer.
+    #[serde(skip)]
+    drawer_hint: FxHashMap<(u64, u64), (usize, BlockCoord)>,
+    /// O(1) verified withdraw hint: `(net_sig, item_fingerprint) -> (slice_idx, coord)` across all backends.
+    #[serde(skip)]
+    withdraw_hint: FxHashMap<(u64, u64), (usize, BlockCoord)>,
+    /// Monotonically increasing mutation epoch for downstream cache invalidation.
+    #[serde(skip)]
+    pub storage_epoch: u64,
+    /// Incremental persistence dirty sets (coords/UUIDs modified since last flush).
+    #[serde(skip)]
+    pub dirty_quantums: FxHashSet<BlockCoord>,
+    #[serde(skip)]
+    pub dirty_drawers: FxHashSet<BlockCoord>,
+    #[serde(skip)]
+    pub dirty_cells: FxHashSet<String>,
+    /// Materialized `network_all_items` snapshot cache: `(net_sig, storage_epoch, items)`.
+    #[serde(skip)]
+    all_items_cache: Option<(u64, u64, Vec<StoredItemStack>)>,
+}
+
+#[inline]
+fn network_storage_sig(coords: &[(BlockCoord, AccessMode)]) -> u64 {
+    let len = coords.len();
+    if len == 0 {
+        return 0;
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = super::types::FxHasher::default();
+    len.hash(&mut h);
+    coords[0].0.hash(&mut h);
+    coords[len >> 1].0.hash(&mut h);
+    coords[len - 1].0.hash(&mut h);
+    h.finish()
 }
 
 impl StorageRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    #[inline]
+    pub fn mark_quantum_dirty(&mut self, coord: BlockCoord) {
+        self.dirty_quantums.insert(coord);
+        self.storage_epoch = self.storage_epoch.wrapping_add(1);
+    }
+
+    #[inline]
+    pub fn mark_drawer_dirty(&mut self, coord: BlockCoord) {
+        self.dirty_drawers.insert(coord);
+        self.storage_epoch = self.storage_epoch.wrapping_add(1);
+    }
+
+    #[inline]
+    pub fn mark_cell_dirty(&mut self, uuid: &str) {
+        if !self.dirty_cells.contains(uuid) {
+            self.dirty_cells.insert(uuid.to_string());
+        }
+        self.storage_epoch = self.storage_epoch.wrapping_add(1);
+    }
+
+    pub fn has_dirty(&self) -> bool {
+        !self.dirty_quantums.is_empty()
+            || !self.dirty_drawers.is_empty()
+            || !self.dirty_cells.is_empty()
+    }
+
+    pub fn clear_dirty(&mut self) {
+        self.dirty_quantums.clear();
+        self.dirty_drawers.clear();
+        self.dirty_cells.clear();
+    }
+
+    pub fn clear_hints(&mut self) {
+        self.quantum_hint.clear();
+        self.drawer_hint.clear();
+        self.withdraw_hint.clear();
+        self.all_items_cache = None;
+    }
+
+    /// O(1) epoch-cached variant of [`Self::network_all_items`]: returns the cached snapshot
+    /// directly without scanning any storage backends when `storage_epoch` is unchanged.
+    pub fn network_all_items_cached(
+        &mut self,
+        storage_coords_with_modes: &[(BlockCoord, AccessMode)],
+    ) -> &[StoredItemStack] {
+        let sig = network_storage_sig(storage_coords_with_modes);
+        let epoch = self.storage_epoch;
+        let hit = matches!(&self.all_items_cache, Some((s, e, _)) if *s == sig && *e == epoch);
+        if !hit {
+            let fresh = self.network_all_items(storage_coords_with_modes);
+            self.all_items_cache = Some((sig, epoch, fresh));
+        }
+        &self.all_items_cache.as_ref().unwrap().2
     }
 
     /// Zero-allocation slice lookup of cell UUIDs accessible through a `CellDrive` or `EnderDrive`.
@@ -1588,10 +1680,52 @@ impl StorageRegistry {
         let mut has_void_sink = false;
         let mut has_empty_quantum = false;
         let mut first_empty_quantum: Option<BlockCoord> = None;
+        let net_sig = network_storage_sig(storage_coords_with_modes);
+        let hint_key = (net_sig, key.fingerprint);
+
+        // Priority 1 Fast Path: O(1) verified QuantumStorage hint
+        if !self.quantum_storages.is_empty() {
+            if let Some(&(h_idx, h_coord)) = self.quantum_hint.get(&hint_key) {
+                if let Some(&(c, mode)) = storage_coords_with_modes.get(h_idx) {
+                    if c == h_coord && mode.allows_input() {
+                        if let Some(qs) = self.quantum_storages.get_mut(&h_coord) {
+                            if qs.item.is_some() && qs.matches_item(key, MatchOption::Exact) {
+                                if qs.void_excess {
+                                    if !(ban_q_in_q && is_quantum_storage_item(key)) {
+                                        has_void_sink = true;
+                                    }
+                                    let prev_void = qs.void_excess;
+                                    qs.void_excess = false;
+                                    let accepted =
+                                        qs.deposit(key, remaining, MatchOption::Exact, ban_q_in_q);
+                                    qs.void_excess = prev_void;
+                                    if accepted > 0 {
+                                        remaining -= accepted;
+                                        self.dirty_quantums.insert(h_coord);
+                                        self.storage_epoch = self.storage_epoch.wrapping_add(1);
+                                    }
+                                } else {
+                                    let accepted =
+                                        qs.deposit(key, remaining, MatchOption::Exact, ban_q_in_q);
+                                    if accepted > 0 {
+                                        remaining -= accepted;
+                                        self.dirty_quantums.insert(h_coord);
+                                        self.storage_epoch = self.storage_epoch.wrapping_add(1);
+                                    }
+                                }
+                                if remaining <= 0 {
+                                    return amount;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // Priority 1: matching locked/existing Quantum Storage (real capacity first)
         if !self.quantum_storages.is_empty() {
-            for (coord, mode) in storage_coords_with_modes {
+            for (idx, (coord, mode)) in storage_coords_with_modes.iter().enumerate() {
                 if remaining <= 0 {
                     break;
                 }
@@ -1610,11 +1744,25 @@ impl StorageRegistry {
                                 let accepted =
                                     qs.deposit(key, remaining, MatchOption::Exact, ban_q_in_q);
                                 qs.void_excess = prev_void;
-                                remaining -= accepted;
+                                if accepted > 0 {
+                                    remaining -= accepted;
+                                    self.dirty_quantums.insert(*coord);
+                                    self.storage_epoch = self.storage_epoch.wrapping_add(1);
+                                    if self.quantum_hint.len() < 16_384 {
+                                        self.quantum_hint.insert(hint_key, (idx, *coord));
+                                    }
+                                }
                             } else {
                                 let accepted =
                                     qs.deposit(key, remaining, MatchOption::Exact, ban_q_in_q);
-                                remaining -= accepted;
+                                if accepted > 0 {
+                                    remaining -= accepted;
+                                    self.dirty_quantums.insert(*coord);
+                                    self.storage_epoch = self.storage_epoch.wrapping_add(1);
+                                    if self.quantum_hint.len() < 16_384 {
+                                        self.quantum_hint.insert(hint_key, (idx, *coord));
+                                    }
+                                }
                             }
                         }
                     } else if !qs.locked {
@@ -1627,11 +1775,37 @@ impl StorageRegistry {
             }
         }
 
-        // Priority 2: Drawers (existing/locked matching slots first, then new slots)
+        // Priority 2: Drawers (O(1) verified hint first, then existing/locked matching slots, then new slots)
         if remaining > 0 && !self.drawers.is_empty() {
+            if let Some(&(h_idx, h_coord)) = self.drawer_hint.get(&hint_key) {
+                if let Some(&(c, mode)) = storage_coords_with_modes.get(h_idx) {
+                    if c == h_coord && mode.allows_input() {
+                        if let Some(drawer) = self.drawers.get_mut(&h_coord) {
+                            let max_each = drawer.max_each();
+                            if let Some(slot) = drawer
+                                .slots
+                                .iter_mut()
+                                .find(|s| s.key.matches(key, MatchOption::Exact))
+                            {
+                                if drawer.void_excess {
+                                    has_void_sink = true;
+                                }
+                                let space = max_each.saturating_sub(slot.amount).max(0);
+                                let added = remaining.min(space);
+                                if added > 0 {
+                                    slot.amount = slot.amount.saturating_add(added);
+                                    remaining -= added;
+                                    self.dirty_drawers.insert(h_coord);
+                                    self.storage_epoch = self.storage_epoch.wrapping_add(1);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let mut has_free_drawer = false;
             let mut first_free_drawer: Option<BlockCoord> = None;
-            for (coord, mode) in storage_coords_with_modes {
+            for (idx, (coord, mode)) in storage_coords_with_modes.iter().enumerate() {
                 if remaining <= 0 {
                     break;
                 }
@@ -1650,8 +1824,15 @@ impl StorageRegistry {
                         }
                         let space = max_each.saturating_sub(slot.amount).max(0);
                         let added = remaining.min(space);
-                        slot.amount = slot.amount.saturating_add(added);
-                        remaining -= added;
+                        if added > 0 {
+                            slot.amount = slot.amount.saturating_add(added);
+                            remaining -= added;
+                            self.dirty_drawers.insert(*coord);
+                            self.storage_epoch = self.storage_epoch.wrapping_add(1);
+                            if self.drawer_hint.len() < 16_384 {
+                                self.drawer_hint.insert(hint_key, (idx, *coord));
+                            }
+                        }
                     } else if !drawer.locked && drawer.slots.len() < drawer.max_types() {
                         has_free_drawer = true;
                         if first_free_drawer.is_none() {
@@ -1902,6 +2083,14 @@ impl StorageRegistry {
         let simple_chests = &mut self.simple_chests;
         let vanilla_containers = &mut self.vanilla_containers;
 
+        let net_sig = network_storage_sig(storage_coords_with_modes);
+        let hint_key = (net_sig, req.key.fingerprint);
+        let withdraw_hint = &mut self.withdraw_hint;
+        let dirty_quantums = &mut self.dirty_quantums;
+        let dirty_drawers = &mut self.dirty_drawers;
+        let dirty_cells = &mut self.dirty_cells;
+        let storage_epoch = &mut self.storage_epoch;
+
         let has_qs = !quantum_storages.is_empty();
         let has_dr = !drawers.is_empty();
         let has_cd = !cell_drives.is_empty();
@@ -1910,7 +2099,84 @@ impl StorageRegistry {
         let has_sc = !simple_chests.is_empty();
         let has_vc = !vanilla_containers.is_empty();
 
-        for (coord, mode) in storage_coords_with_modes {
+        // O(1) verified withdraw hint fast path (avoids scanning hundreds of unrelated storages)
+        if req.match_option == MatchOption::Exact {
+            if let Some(&(h_idx, h_coord)) = withdraw_hint.get(&hint_key) {
+                if let Some(&(c, mode)) = storage_coords_with_modes.get(h_idx) {
+                    if c == h_coord && mode.allows_output() {
+                        if has_qs {
+                            if let Some(qs) = quantum_storages.get_mut(&h_coord) {
+                                let took = qs.withdraw_key(&req.key, remaining, req.match_option);
+                                if took > 0 {
+                                    remaining -= took;
+                                    dirty_quantums.insert(h_coord);
+                                    *storage_epoch = storage_epoch.wrapping_add(1);
+                                    if remaining <= 0 {
+                                        return req.amount;
+                                    }
+                                }
+                            }
+                        }
+                        if remaining > 0 && has_dr {
+                            if let Some(drawer) = drawers.get_mut(&h_coord) {
+                                let took = drawer.withdraw_key(&req.key, remaining, req.match_option);
+                                if took > 0 {
+                                    remaining -= took;
+                                    dirty_drawers.insert(h_coord);
+                                    *storage_epoch = storage_epoch.wrapping_add(1);
+                                    if remaining <= 0 {
+                                        return req.amount;
+                                    }
+                                }
+                            }
+                        }
+                        if remaining > 0 && (has_cd || has_ed) {
+                            let uuids: &[String] = if has_cd {
+                                cell_drives
+                                    .get(&h_coord)
+                                    .map(|d| d.cell_uuids.as_slice())
+                                    .unwrap_or(&[])
+                            } else {
+                                &[]
+                            };
+                            let uuids = if uuids.is_empty() && has_ed {
+                                ender_drives
+                                    .get(&h_coord)
+                                    .and_then(|e| e.channel_id.as_deref())
+                                    .and_then(|ch| ender_channels.get(ch))
+                                    .map(|c| c.cell_uuids.as_slice())
+                                    .unwrap_or(&[])
+                            } else {
+                                uuids
+                            };
+                            for cell_uuid in uuids {
+                                if remaining <= 0 {
+                                    break;
+                                }
+                                if !visited_cells.insert(cell_uuid.as_str()) {
+                                    continue;
+                                }
+                                if let Some(cell) = cells.get_mut(cell_uuid) {
+                                    let took = cell.withdraw_key(&req.key, remaining, req.match_option);
+                                    if took > 0 {
+                                        remaining -= took;
+                                        if !dirty_cells.contains(cell_uuid.as_str()) {
+                                            dirty_cells.insert(cell_uuid.clone());
+                                        }
+                                        *storage_epoch = storage_epoch.wrapping_add(1);
+                                    }
+                                }
+                            }
+                            if remaining <= 0 {
+                                return req.amount;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for (idx, (coord, mode)) in storage_coords_with_modes.iter().enumerate() {
             if remaining <= 0 {
                 break;
             }
@@ -1920,18 +2186,34 @@ impl StorageRegistry {
 
             if has_qs {
                 if let Some(qs) = quantum_storages.get_mut(coord) {
-                    remaining -= qs.withdraw_key(&req.key, remaining, req.match_option);
-                    if remaining <= 0 {
-                        break;
+                    let took = qs.withdraw_key(&req.key, remaining, req.match_option);
+                    if took > 0 {
+                        remaining -= took;
+                        dirty_quantums.insert(*coord);
+                        *storage_epoch = storage_epoch.wrapping_add(1);
+                        if req.match_option == MatchOption::Exact && withdraw_hint.len() < 16_384 {
+                            withdraw_hint.insert(hint_key, (idx, *coord));
+                        }
+                        if remaining <= 0 {
+                            break;
+                        }
                     }
                 }
             }
 
             if has_dr {
                 if let Some(drawer) = drawers.get_mut(coord) {
-                    remaining -= drawer.withdraw_key(&req.key, remaining, req.match_option);
-                    if remaining <= 0 {
-                        break;
+                    let took = drawer.withdraw_key(&req.key, remaining, req.match_option);
+                    if took > 0 {
+                        remaining -= took;
+                        dirty_drawers.insert(*coord);
+                        *storage_epoch = storage_epoch.wrapping_add(1);
+                        if req.match_option == MatchOption::Exact && withdraw_hint.len() < 16_384 {
+                            withdraw_hint.insert(hint_key, (idx, *coord));
+                        }
+                        if remaining <= 0 {
+                            break;
+                        }
                     }
                 }
             }
@@ -1963,7 +2245,17 @@ impl StorageRegistry {
                         continue;
                     }
                     if let Some(cell) = cells.get_mut(cell_uuid) {
-                        remaining -= cell.withdraw_key(&req.key, remaining, req.match_option);
+                        let took = cell.withdraw_key(&req.key, remaining, req.match_option);
+                        if took > 0 {
+                            remaining -= took;
+                            if !dirty_cells.contains(cell_uuid.as_str()) {
+                                dirty_cells.insert(cell_uuid.clone());
+                            }
+                            *storage_epoch = storage_epoch.wrapping_add(1);
+                            if req.match_option == MatchOption::Exact && withdraw_hint.len() < 16_384 {
+                                withdraw_hint.insert(hint_key, (idx, *coord));
+                            }
+                        }
                     }
                 }
             }

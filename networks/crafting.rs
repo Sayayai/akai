@@ -2,6 +2,7 @@
 //! and Manual Utility Machines ported from NetworksExpansion into Akai.
 
 use std::collections::{HashMap, HashSet};
+use super::types::BlockCoord;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -1759,17 +1760,89 @@ impl AssemblyWorkshopState {
         refunds
     }
 
-    /// Runs one assembly round across all registered drives and updates workshop telemetry.
+    /// Compiles a topological execution order across all drives (Kahn's algorithm) so
+    /// upstream intermediate producers always execute before downstream consumers in a single tick.
+    /// Cyclic or independent drives preserve their registration order.
+    pub fn compile_drive_order(&self) -> Vec<usize> {
+        let n = self.drives.len();
+        if n <= 1 {
+            return (0..n).collect();
+        }
+        // Map output ItemKey -> list of producer drive indices
+        let mut producers: super::types::FxHashMap<&ItemKey, Vec<usize>> =
+            super::types::FxHashMap::default();
+        for (di, drive) in self.drives.iter().enumerate() {
+            for card in &drive.cards {
+                if !card.enabled {
+                    continue;
+                }
+                for bp in &card.blueprints {
+                    producers.entry(&bp.output.key).or_default().push(di);
+                }
+            }
+        }
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut indeg: Vec<usize> = vec![0; n];
+        for (di, drive) in self.drives.iter().enumerate() {
+            let mut seen_dep = super::types::FxHashSet::default();
+            for card in &drive.cards {
+                if !card.enabled {
+                    continue;
+                }
+                for bp in &card.blueprints {
+                    for slot in bp.inputs.iter().flatten() {
+                        if let Some(prods) = producers.get(slot) {
+                            for &p in prods {
+                                if p != di && seen_dep.insert(p) {
+                                    adj[p].push(di);
+                                    indeg[di] += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut queue: std::collections::VecDeque<usize> = std::collections::VecDeque::with_capacity(n);
+        for i in 0..n {
+            if indeg[i] == 0 {
+                queue.push_back(i);
+            }
+        }
+        let mut order = Vec::with_capacity(n);
+        let mut visited = vec![false; n];
+        while let Some(u) = queue.pop_front() {
+            visited[u] = true;
+            order.push(u);
+            for &v in &adj[u] {
+                indeg[v] = indeg[v].saturating_sub(1);
+                if indeg[v] == 0 {
+                    queue.push_back(v);
+                }
+            }
+        }
+        // Append any cyclic drives in deterministic registration order
+        for i in 0..n {
+            if !visited[i] {
+                order.push(i);
+            }
+        }
+        order
+    }
+
+    /// Runs one assembly round across all registered drives in DAG topological order so
+    /// multi-stage crafting chains cascade end-to-end within a single tick.
     pub fn tick_all_drives(
         &mut self,
         network: &mut impl CraftingNetworkAccess,
     ) -> Vec<AssemblyRoundReport> {
         self.total_rounds = self.total_rounds.saturating_add(1);
         self.last_shortages.clear();
+        let order = self.compile_drive_order();
         let mut reports = Vec::with_capacity(self.drives.len());
 
-        for drive in &mut self.drives {
-            let report = tick_assembly_drive(drive, network);
+        for di in order {
+            let report = tick_assembly_drive(&mut self.drives[di], network);
             self.total_crafted = self.total_crafted.saturating_add(report.total_items_produced);
             self.last_shortages.extend(report.shortages.clone());
             reports.push(report);
@@ -2376,6 +2449,103 @@ pub fn craft_from_grid_with_registry(
 // ============================================================================
 // Unit Tests
 // ============================================================================
+
+
+
+// ============================================================================
+// Event-Driven Crafting Watchlist (Zero-Cost Sleep for Blocked Auto-Crafters)
+// ============================================================================
+
+/// Tracks blocked `AutoCrafter` machines so they skip per-tick polling until
+/// a missing ingredient is deposited, storage space opens, or power is replenished.
+#[derive(Clone, Debug, Default)]
+pub struct CraftingWatchlist {
+    sleeping: super::types::FxHashSet<BlockCoord>,
+    by_item_fp: super::types::FxHashMap<u64, Vec<BlockCoord>>,
+    waiting_space: Vec<BlockCoord>,
+    waiting_power: Vec<BlockCoord>,
+}
+
+impl CraftingWatchlist {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[inline]
+    pub fn is_sleeping(&self, coord: &BlockCoord) -> bool {
+        self.sleeping.contains(coord)
+    }
+
+    #[inline]
+    pub fn sleeping_count(&self) -> usize {
+        self.sleeping.len()
+    }
+
+    pub fn sleep_on_missing_items(&mut self, coord: BlockCoord, missing_fps: &[u64]) {
+        if missing_fps.is_empty() {
+            return;
+        }
+        if self.sleeping.insert(coord) {
+            for &fp in missing_fps {
+                let list = self.by_item_fp.entry(fp).or_default();
+                if !list.contains(&coord) {
+                    list.push(coord);
+                }
+            }
+        }
+    }
+
+    pub fn sleep_on_output_full(&mut self, coord: BlockCoord) {
+        if self.sleeping.insert(coord) {
+            self.waiting_space.push(coord);
+        }
+    }
+
+    pub fn sleep_on_power(&mut self, coord: BlockCoord) {
+        if self.sleeping.insert(coord) {
+            self.waiting_power.push(coord);
+        }
+    }
+
+    #[inline]
+    pub fn notify_item_deposited(&mut self, item_fp: u64) {
+        if self.by_item_fp.is_empty() {
+            return;
+        }
+        if let Some(waiters) = self.by_item_fp.remove(&item_fp) {
+            for c in waiters {
+                self.sleeping.remove(&c);
+            }
+        }
+    }
+
+    #[inline]
+    pub fn notify_space_freed(&mut self) {
+        if self.waiting_space.is_empty() {
+            return;
+        }
+        for c in self.waiting_space.drain(..) {
+            self.sleeping.remove(&c);
+        }
+    }
+
+    #[inline]
+    pub fn notify_power_added(&mut self) {
+        if self.waiting_power.is_empty() {
+            return;
+        }
+        for c in self.waiting_power.drain(..) {
+            self.sleeping.remove(&c);
+        }
+    }
+
+    pub fn wake_all(&mut self) {
+        self.sleeping.clear();
+        self.by_item_fp.clear();
+        self.waiting_space.clear();
+        self.waiting_power.clear();
+    }
+}
 
 #[cfg(test)]
 mod tests {

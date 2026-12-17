@@ -89,11 +89,53 @@ pub struct VirtualWorldInventories {
     pub due_machines: HashMap<BlockCoord, DueMachineState>,
     /// Monotonic tick counter advanced on each [`tick_all_networks`] call.
     pub current_tick: u64,
+    /// Round-robin controller cursor used by [`tick_all_networks_budgeted`] for time-slicing.
+    pub controller_cursor: usize,
+    /// Optional adaptive idle backoff (`1 -> 2 -> 4 -> 8 -> 16 -> 32` ticks) for idle cargo machines.
+    pub enable_adaptive_backoff: bool,
+    /// Per-machine `(next_allowed_tick, current_interval)` backoff schedule.
+    pub machine_backoff: super::types::FxHashMap<BlockCoord, (u64, u64)>,
+    /// Event-driven sleep/wakeup watchlist for blocked `AutoCrafter` machines.
+    pub crafting_watchlist: super::crafting::CraftingWatchlist,
 }
 
 impl VirtualWorldInventories {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_adaptive_backoff(mut self, enabled: bool) -> Self {
+        self.enable_adaptive_backoff = enabled;
+        self
+    }
+
+    pub fn reset_all_backoffs(&mut self) {
+        self.machine_backoff.clear();
+    }
+
+    #[inline]
+    pub fn should_poll_machine(&self, coord: &BlockCoord) -> bool {
+        if !self.enable_adaptive_backoff {
+            return true;
+        }
+        match self.machine_backoff.get(coord) {
+            Some(&(next_tick, _)) => self.current_tick >= next_tick,
+            None => true,
+        }
+    }
+
+    #[inline]
+    pub fn record_machine_activity(&mut self, coord: BlockCoord, items_moved: i64) {
+        if !self.enable_adaptive_backoff {
+            return;
+        }
+        if items_moved > 0 {
+            self.machine_backoff.remove(&coord);
+        } else {
+            let entry = self.machine_backoff.entry(coord).or_insert((self.current_tick, 1));
+            let next_interval = (entry.1.saturating_mul(2)).min(32);
+            *entry = (self.current_tick.saturating_add(next_interval), next_interval);
+        }
     }
 
     pub fn insert_container(&mut self, coord: BlockCoord, items: Vec<StoredItemStack>) {
@@ -466,6 +508,22 @@ pub fn tick_all_networks(
     cfg: &NetworksConfig,
     now_ms: i64,
 ) -> TickReport {
+    tick_all_networks_budgeted(graph, storage, world_invs, recipes, cfg, now_ms, None)
+}
+
+/// Runs one tick across all active controllers with optional per-tick time-slicing (`budget`).
+/// When `budget` is `Some(dur)` and elapsed time exceeds `dur`, remaining controllers are deferred
+/// to the next tick via `world_invs.controller_cursor` to prevent MSPT spikes on mega-servers.
+pub fn tick_all_networks_budgeted(
+    graph: &mut NetworkGraph,
+    storage: &mut StorageRegistry,
+    world_invs: &mut VirtualWorldInventories,
+    recipes: &RecipeRegistry,
+    cfg: &NetworksConfig,
+    now_ms: i64,
+    budget: Option<std::time::Duration>,
+) -> TickReport {
+    let start_time = budget.map(|_| std::time::Instant::now());
     let mut report = TickReport::default();
     graph.max_nodes = cfg.max_nodes_per_network;
     world_invs.current_tick = world_invs.current_tick.saturating_add(1);
@@ -473,8 +531,21 @@ pub fn tick_all_networks(
 
     let mut controllers = graph.controllers();
     controllers.sort();
+    let total_ctrls = controllers.len();
+    let start_idx = if total_ctrls > 0 && budget.is_some() {
+        world_invs.controller_cursor % total_ctrls
+    } else {
+        0
+    };
 
-    for ctrl in controllers {
+    for step in 0..total_ctrls {
+        if let (Some(max_dur), Some(t0)) = (budget, start_time) {
+            if step > 0 && t0.elapsed() >= max_dur {
+                world_invs.controller_cursor = (start_idx + step) % total_ctrls;
+                return report;
+            }
+        }
+        let ctrl = controllers[(start_idx + step) % total_ctrls];
         let Some(root) = graph.get_or_discover_root(&ctrl).cloned() else {
             continue;
         };
@@ -492,8 +563,13 @@ pub fn tick_all_networks(
         // 2. Collect storage access endpoints for this network.
         let storage_access = collect_storage_access(graph, &root);
 
+        let epoch_before = storage.storage_epoch;
+
         // 3. Cargo machines: Imports
         for coord in &root.imports {
+            if !world_invs.should_poll_machine(coord) {
+                continue;
+            }
             let Some(mut machine) = graph.get_machine(coord).cloned() else {
                 continue;
             };
@@ -558,6 +634,9 @@ pub fn tick_all_networks(
 
         // 5. Cargo machines: Pushers
         for coord in &root.pushers {
+            if !world_invs.should_poll_machine(coord) {
+                continue;
+            }
             let Some(mut machine) = graph.get_machine(coord).cloned() else {
                 continue;
             };
@@ -876,8 +955,16 @@ pub fn tick_all_networks(
                 .saturating_add(stats.total_items_moved().max(0) as usize);
         }
 
+        // Wake sleeping crafters whenever network storage changed this tick
+        if storage.storage_epoch != epoch_before {
+            world_invs.crafting_watchlist.wake_all();
+        }
+
         // 14. AutoCrafters (`Crafter`)
         for coord in &root.crafters {
+            if world_invs.crafting_watchlist.is_sleeping(coord) {
+                continue;
+            }
             let Some(machine) = graph.get_machine(coord).cloned() else {
                 continue;
             };
@@ -1266,6 +1353,18 @@ pub fn flush_runtime_to_db(
     storage: &StorageRegistry,
 ) -> Result<usize, String> {
     db.flush_runtime_batch(graph, storage, now_epoch_secs())
+}
+
+/// Incrementally flushes only dirty/deleted runtime rows to SQLite and clears the dirty sets.
+pub fn flush_dirty_runtime_to_db(
+    db: &NetworksDatabase,
+    graph: &mut NetworkGraph,
+    storage: &mut StorageRegistry,
+) -> Result<usize, String> {
+    let written = db.flush_dirty_batch(graph, storage, now_epoch_secs())?;
+    graph.clear_dirty();
+    storage.clear_dirty();
+    Ok(written)
 }
 
 // ============================================================================
