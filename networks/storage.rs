@@ -1844,7 +1844,7 @@ impl StorageRegistry {
             if remaining > 0 && has_free_drawer {
                 if let Some(fc) = first_free_drawer {
                     if let Some(drawer) = self.drawers.get_mut(&fc) {
-                        if drawer.void_excess {
+                        let accepted = if drawer.void_excess {
                             let prev_void = drawer.void_excess;
                             drawer.void_excess = false;
                             let accepted = drawer.deposit(key, remaining, MatchOption::Exact);
@@ -1852,10 +1852,14 @@ impl StorageRegistry {
                             if accepted > 0 || drawer.has_slot_for(key, MatchOption::Exact) {
                                 has_void_sink = true;
                             }
-                            remaining -= accepted;
+                            accepted
                         } else {
-                            let accepted = drawer.deposit(key, remaining, MatchOption::Exact);
+                            drawer.deposit(key, remaining, MatchOption::Exact)
+                        };
+                        if accepted > 0 {
                             remaining -= accepted;
+                            self.dirty_drawers.insert(fc);
+                            self.storage_epoch = self.storage_epoch.wrapping_add(1);
                         }
                     }
                 }
@@ -1869,7 +1873,7 @@ impl StorageRegistry {
                         }
                         if let Some(drawer) = self.drawers.get_mut(coord) {
                             if !drawer.has_slot_for(key, MatchOption::Exact) {
-                                if drawer.void_excess {
+                                let accepted = if drawer.void_excess {
                                     let prev_void = drawer.void_excess;
                                     drawer.void_excess = false;
                                     let accepted =
@@ -1880,11 +1884,14 @@ impl StorageRegistry {
                                     {
                                         has_void_sink = true;
                                     }
-                                    remaining -= accepted;
+                                    accepted
                                 } else {
-                                    let accepted =
-                                        drawer.deposit(key, remaining, MatchOption::Exact);
+                                    drawer.deposit(key, remaining, MatchOption::Exact)
+                                };
+                                if accepted > 0 {
                                     remaining -= accepted;
+                                    self.dirty_drawers.insert(*coord);
+                                    self.storage_epoch = self.storage_epoch.wrapping_add(1);
                                 }
                             }
                         }
@@ -1900,6 +1907,8 @@ impl StorageRegistry {
             let ender_drives = &self.ender_drives;
             let ender_channels = &self.ender_channels;
             let cells = &mut self.cells;
+            let dirty_cells = &mut self.dirty_cells;
+            let storage_epoch = &mut self.storage_epoch;
             for (coord, mode) in storage_coords_with_modes {
                 if remaining <= 0 {
                     break;
@@ -1926,7 +1935,7 @@ impl StorageRegistry {
                         continue;
                     }
                     if let Some(cell) = cells.get_mut(cell_uuid) {
-                        if cell.void_excess {
+                        let accepted = if cell.void_excess {
                             let prev_void = cell.void_excess;
                             cell.void_excess = false;
                             let accepted = cell.deposit(key, remaining, MatchOption::Exact);
@@ -1940,10 +1949,16 @@ impl StorageRegistry {
                             {
                                 has_void_sink = true;
                             }
-                            remaining -= accepted;
+                            accepted
                         } else {
-                            let accepted = cell.deposit(key, remaining, MatchOption::Exact);
+                            cell.deposit(key, remaining, MatchOption::Exact)
+                        };
+                        if accepted > 0 {
                             remaining -= accepted;
+                            if !dirty_cells.contains(cell_uuid.as_str()) {
+                                dirty_cells.insert(cell_uuid.clone());
+                            }
+                            *storage_epoch = storage_epoch.wrapping_add(1);
                         }
                     }
                 }
@@ -1955,7 +1970,7 @@ impl StorageRegistry {
             if let Some(fc) = first_empty_quantum {
                 if let Some(qs) = self.quantum_storages.get_mut(&fc) {
                     if qs.item.is_none() && !qs.locked {
-                        if qs.void_excess {
+                        let accepted = if qs.void_excess {
                             let prev_void = qs.void_excess;
                             qs.void_excess = false;
                             let accepted =
@@ -1964,11 +1979,14 @@ impl StorageRegistry {
                             if accepted > 0 && !(ban_q_in_q && is_quantum_storage_item(key)) {
                                 has_void_sink = true;
                             }
-                            remaining -= accepted;
+                            accepted
                         } else {
-                            let accepted =
-                                qs.deposit(key, remaining, MatchOption::Exact, ban_q_in_q);
+                            qs.deposit(key, remaining, MatchOption::Exact, ban_q_in_q)
+                        };
+                        if accepted > 0 {
                             remaining -= accepted;
+                            self.dirty_quantums.insert(fc);
+                            self.storage_epoch = self.storage_epoch.wrapping_add(1);
                         }
                     }
                 }
@@ -1983,7 +2001,7 @@ impl StorageRegistry {
                     }
                     if let Some(qs) = self.quantum_storages.get_mut(coord) {
                         if qs.item.is_none() && !qs.locked {
-                            if qs.void_excess {
+                            let accepted = if qs.void_excess {
                                 let prev_void = qs.void_excess;
                                 qs.void_excess = false;
                                 let accepted =
@@ -1992,11 +2010,14 @@ impl StorageRegistry {
                                 if accepted > 0 && !(ban_q_in_q && is_quantum_storage_item(key)) {
                                     has_void_sink = true;
                                 }
-                                remaining -= accepted;
+                                accepted
                             } else {
-                                let accepted =
-                                    qs.deposit(key, remaining, MatchOption::Exact, ban_q_in_q);
+                                qs.deposit(key, remaining, MatchOption::Exact, ban_q_in_q)
+                            };
+                            if accepted > 0 {
                                 remaining -= accepted;
+                                self.dirty_quantums.insert(*coord);
+                                self.storage_epoch = self.storage_epoch.wrapping_add(1);
                             }
                         }
                     }
@@ -2015,7 +2036,10 @@ impl StorageRegistry {
                 }
                 if let Some(nc) = self.network_cells.get_mut(coord) {
                     let accepted = nc.deposit(key, remaining, MatchOption::Exact);
-                    remaining -= accepted;
+                    if accepted > 0 {
+                        remaining -= accepted;
+                        self.storage_epoch = self.storage_epoch.wrapping_add(1);
+                    }
                 }
             }
         }
@@ -2031,7 +2055,10 @@ impl StorageRegistry {
                 }
                 if let Some(sc) = self.simple_chests.get_mut(coord) {
                     let accepted = sc.deposit(key, remaining, MatchOption::Exact);
-                    remaining -= accepted;
+                    if accepted > 0 {
+                        remaining -= accepted;
+                        self.storage_epoch = self.storage_epoch.wrapping_add(1);
+                    }
                 }
             }
         }
@@ -2047,7 +2074,10 @@ impl StorageRegistry {
                 }
                 if let Some(vc) = self.vanilla_containers.get_mut(coord) {
                     let accepted = vc.deposit(key, remaining, MatchOption::Exact);
-                    remaining -= accepted;
+                    if accepted > 0 {
+                        remaining -= accepted;
+                        self.storage_epoch = self.storage_epoch.wrapping_add(1);
+                    }
                 }
             }
         }

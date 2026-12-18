@@ -148,7 +148,7 @@ pub fn build_horizon_item(
         components.insert("minecraft:lore".into(), Tag::List(tags));
     }
 
-    if def.is_tool || def.tier >= 5 {
+    if def.is_tool || def.tier >= 5 || def.id == "NTW_CRAFTING_TABLE" {
         components.insert("minecraft:enchantment_glint_override".into(), Tag::Byte(1));
     }
 
@@ -157,8 +157,15 @@ pub fn build_horizon_item(
     root.insert("count".into(), Tag::Int(clamped_count.min(i32::MAX as u32) as i32));
     root.insert("components".into(), Tag::Compound(components));
 
-    ItemStack::from_nbt(host, &root)
-        .or_else(|| build_plain_vanilla_stack(host, def.vanilla_item, clamped_count))
+    let stack = ItemStack::from_nbt(host, &root);
+    if stack.is_none() {
+        log::warn!(
+            "[akai/networks] build_horizon_item: ItemStack::from_nbt failed for custom item '{}' (vanilla_item='{}'); refusing plain vanilla fallback",
+            def.id,
+            def.vanilla_item
+        );
+    }
+    stack
 }
 
 /// Builds a Horizon `ItemStack` from an `ItemKey`.
@@ -212,8 +219,15 @@ pub fn build_item_key_stack(
         );
         root.insert("components".into(), Tag::Compound(components));
 
-        return ItemStack::from_nbt(host, &root)
-            .or_else(|| build_plain_vanilla_stack(host, &key.item_id, clamped_count));
+        let stack = ItemStack::from_nbt(host, &root);
+        if stack.is_none() {
+            log::warn!(
+                "[akai/networks] build_item_key_stack: ItemStack::from_nbt failed for custom item '{}' (item_id='{}'); refusing plain vanilla fallback",
+                cid,
+                key.item_id
+            );
+        }
+        return stack;
     }
 
     if key.display_name.is_none() && key.lore.is_empty() {
@@ -470,6 +484,10 @@ pub fn consume_player_items(
 }
 
 /// Gives `amount` of `key` to `player`, splitting across stack-sized chunks via `PlayerRef::give_stack`.
+///
+/// Pre-checks that the player's main inventory (`0..36`) has enough free slot / stack space
+/// before giving any items so bulk operations (e.g. Craft x64) fail atomically without
+/// partial grants.
 pub fn give_player_item_key(
     host: &mut dyn ServerHost,
     player: PlayerRef,
@@ -482,7 +500,46 @@ pub fn give_player_item_key(
     }
 
     let max_stack = i64::from(key.max_stack_size().clamp(1, 64));
-    let mut remaining = amount;
+
+    // Pre-build a probe stack to verify NBT construction succeeds and to match exact
+    // stackable components against existing inventory slots.
+    let probe_count = amount.min(max_stack) as u32;
+    let Some(first_stack) = build_item_key_stack(host, key, probe_count, zh) else {
+        return false;
+    };
+    let match_key = item_stack_to_item_key(host, &first_stack).unwrap_or_else(|| key.clone());
+
+    let Some(slots) = player.inventory_slots(host) else {
+        return false;
+    };
+
+    let mut occupied = [false; MAIN_INVENTORY_SLOT_LIMIT as usize];
+    let mut partial_space: i64 = 0;
+    for (slot, stack) in slots {
+        if slot >= MAIN_INVENTORY_SLOT_LIMIT || stack.count() == 0 {
+            continue;
+        }
+        let Some(existing_key) = item_stack_to_item_key(host, &stack) else {
+            continue;
+        };
+        occupied[slot as usize] = true;
+        if existing_key.matches(&match_key, MatchOption::Exact) {
+            let space = (max_stack - i64::from(stack.count())).max(0);
+            partial_space = partial_space.saturating_add(space);
+        }
+    }
+
+    let empty_slots = occupied.iter().filter(|&&used| !used).count() as i64;
+    let total_capacity = partial_space.saturating_add(empty_slots.saturating_mul(max_stack));
+    if total_capacity < amount {
+        return false;
+    }
+
+    if player.give_stack(host, first_stack).is_err() {
+        return false;
+    }
+
+    let mut remaining = amount - i64::from(probe_count);
     while remaining > 0 {
         let chunk = remaining.min(max_stack) as u32;
         let Some(stack) = build_item_key_stack(host, key, chunk, zh) else {
@@ -804,7 +861,8 @@ fn write_world_block_entity_slots(
         let mut entry = Compound::new();
         entry.insert("Slot".into(), Tag::Byte(*slot_idx as i8));
         entry.insert("id".into(), Tag::String(stack.key.item_id.as_ref().into()));
-        entry.insert("count".into(), Tag::Int(stack.amount.clamp(1, 64) as i32));
+        let slot_max = i64::from(stack.key.max_stack_size().clamp(1, 64));
+        entry.insert("count".into(), Tag::Int(stack.amount.clamp(1, slot_max) as i32));
         if let Some(cid) = &stack.key.custom_item_id {
             let mut cd = Compound::new();
             cd.insert(CUSTOM_DATA_ITEM_ID_KEY.into(), Tag::String(cid.as_ref().into()));
@@ -834,7 +892,7 @@ pub fn insert_into_world_container(
     let Some((block_id, mut slots)) = read_world_block_entity_slots(host, coord) else {
         return 0;
     };
-    let max_stack = 64i64;
+    let max_stack = i64::from(key.max_stack_size().clamp(1, 64));
     let mut remaining = amount;
 
     if is_vanilla_furnace_block(&block_id) {
@@ -881,8 +939,12 @@ pub fn insert_into_world_container(
     }
 
     let inserted = amount - remaining;
-    if inserted > 0 {
-        let _ = write_world_block_entity_slots(host, coord, &slots);
+    if inserted > 0 && !write_world_block_entity_slots(host, coord, &slots) {
+        log::warn!(
+            "[akai/networks] insert_into_world_container: failed to write block entity NBT at {}",
+            coord.key_string()
+        );
+        return 0;
     }
     inserted
 }
@@ -986,20 +1048,41 @@ pub fn flush_virtual_deltas_to_world(
         for (k, &after_amt) in &counts_after {
             let before_amt = counts_before.get(k).copied().unwrap_or(0);
             if after_amt > before_amt {
-                let _ = insert_into_world_container(host, coord, k, after_amt - before_amt);
+                let delta = after_amt - before_amt;
+                let inserted = insert_into_world_container(host, coord, k, delta);
+                if inserted < delta {
+                    log::warn!(
+                        "[akai/networks] flush_virtual_deltas_to_world: partial insertion at {} for '{}' (inserted {}/{})",
+                        coord.key_string(),
+                        k.custom_item_id.as_deref().unwrap_or(&k.item_id),
+                        inserted,
+                        delta
+                    );
+                }
             }
         }
         for (k, &before_amt) in &counts_before {
             let after_amt = counts_after.get(k).copied().unwrap_or(0);
             if before_amt > after_amt {
-                let _ = extract_from_world_container(
+                let delta = before_amt - after_amt;
+                let extracted = extract_from_world_container(
                     host,
                     coord,
                     Some(k),
                     super::types::MatchOption::Exact,
-                    before_amt - after_amt,
+                    delta,
                     &[],
                 );
+                let extracted_amt = extracted.as_ref().map(|s| s.amount).unwrap_or(0);
+                if extracted_amt < delta {
+                    log::warn!(
+                        "[akai/networks] flush_virtual_deltas_to_world: partial extraction at {} for '{}' (extracted {}/{})",
+                        coord.key_string(),
+                        k.custom_item_id.as_deref().unwrap_or(&k.item_id),
+                        extracted_amt,
+                        delta
+                    );
+                }
             }
         }
     }

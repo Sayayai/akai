@@ -75,21 +75,47 @@ pub fn apply_all_tool_effects(
                 grid_coord,
                 controller_coord,
             } => {
+                let Some(grid_machine) = graph.get_machine(&grid_coord) else {
+                    outcome
+                        .messages
+                        .push(ToolMessage::new("networks.tool.remote_grid_missing"));
+                    continue;
+                };
+                if !matches!(
+                    grid_machine.node_type,
+                    NodeType::Grid | NodeType::VisualGrid | NodeType::HangingGrid
+                ) {
+                    outcome
+                        .messages
+                        .push(ToolMessage::new("networks.tool.remote_grid_missing"));
+                    continue;
+                }
+                let upper_id = grid_machine.item_id.to_ascii_uppercase();
+                let custom_amount = grid_machine.custom_amount.clamp(1, 3456);
                 let controller = controller_coord
                     .or_else(|| graph.controller_for_node(&grid_coord).cloned())
                     .unwrap_or_else(|| grid_coord.clone());
-                let is_new_style = graph
-                    .get_machine(&grid_coord)
-                    .map(|m| m.item_id.contains("NEW_STYLE"))
-                    .unwrap_or(true);
-                outcome.open_gui = Some(GuiKind::NetworkGrid {
-                    controller,
-                    page: 0,
-                    sort: SortOrder::AmountDesc,
-                    filter: None,
-                    custom_amount: 64,
-                    is_new_style,
-                });
+                if upper_id.contains("CRAFTING") {
+                    outcome.open_gui = Some(GuiKind::NetworkCraftingGrid {
+                        controller,
+                        page: 0,
+                        sort: SortOrder::AmountDesc,
+                        filter: None,
+                        grid_slots: Default::default(),
+                        smart_mode: true,
+                    });
+                } else {
+                    let is_new_style =
+                        upper_id.contains("NEW_STYLE") || upper_id.contains("ADVANCED");
+                    outcome.open_gui = Some(GuiKind::NetworkGrid {
+                        controller,
+                        page: 0,
+                        sort: SortOrder::AmountDesc,
+                        filter: None,
+                        custom_amount,
+                        is_new_style,
+                    });
+                }
             }
 
             ToolEffect::HarvestNetworkBlock {
@@ -177,7 +203,7 @@ pub fn apply_all_tool_effects(
                     let serialized =
                         serde_json::to_value(&targets).unwrap_or_else(|_| serde_json::json!([]));
                     ensure_extra_object(&mut machine.extra)
-                        .insert("chain_targets".to_string(), serialized);
+                        .insert("bound_targets".to_string(), serialized);
                     push_unique(&mut outcome.dirty_blocks, machine_coord);
                 }
             }
@@ -491,32 +517,7 @@ fn collect_network_storage_access(
     graph: &NetworkGraph,
     root: &NetworkRoot,
 ) -> Vec<(BlockCoord, AccessMode)> {
-    let mut out = Vec::new();
-    for coord in &root.storage_monitors {
-        if let Some(m) = graph.get_machine(coord) {
-            out.push((coord.offset(m.facing, 1), AccessMode::ReadWrite));
-        }
-    }
-    for coord in &root.input_only_monitors {
-        if let Some(m) = graph.get_machine(coord) {
-            out.push((coord.offset(m.facing, 1), AccessMode::InputOnly));
-        }
-    }
-    for coord in &root.output_only_monitors {
-        if let Some(m) = graph.get_machine(coord) {
-            out.push((coord.offset(m.facing, 1), AccessMode::OutputOnly));
-        }
-    }
-    for coord in &root.cells {
-        out.push((coord.clone(), AccessMode::ReadWrite));
-    }
-    for coord in &root.cell_drives {
-        out.push((coord.clone(), AccessMode::ReadWrite));
-    }
-    for coord in &root.ender_drives {
-        out.push((coord.clone(), AccessMode::ReadWrite));
-    }
-    out
+    super::tick_engine::collect_storage_access(graph, root)
 }
 
 fn resolve_controller_for_coord(
@@ -866,7 +867,7 @@ mod tests {
         assert!(outcome.dirty_quantums.contains(&harvest_coord));
 
         // BindChainTargets stored targets in machine.extra
-        let chain_extra = &graph.get_machine(&chain_coord).unwrap().extra["chain_targets"];
+        let chain_extra = &graph.get_machine(&chain_coord).unwrap().extra["bound_targets"];
         assert_eq!(chain_extra.as_array().unwrap().len(), 2);
 
         // SetEnderDriveChannel updated storage & machine.extra

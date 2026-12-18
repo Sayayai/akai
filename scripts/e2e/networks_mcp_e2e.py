@@ -211,7 +211,7 @@ def snapshot_networks_sqlite(world_dir: Path) -> dict[str, Any]:
                 table_counts[tbl] = cnt
                 if any(
                     kw in tbl.lower()
-                    for kw in ("network", "ntw", "quantum", "drawer", "cell", "wireless", "power")
+                    for kw in ("ne_", "network", "ntw", "quantum", "drawer", "cell", "wireless", "power")
                 ):
                     snapshot["total_networks_rows"] += cnt
             snapshot["databases"][db_file.name] = {

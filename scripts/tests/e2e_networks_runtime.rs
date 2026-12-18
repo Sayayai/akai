@@ -1411,7 +1411,7 @@ fn test_all_tool_effects_and_storage_commands() {
         graph.get_machine(&pusher_coord).unwrap().template_items,
         vec![Some(ItemKey::vanilla("minecraft:gold_ingot"))]
     );
-    assert!(graph.get_machine(&pusher_coord).unwrap().extra.get("chain_targets").is_some());
+    assert!(graph.get_machine(&pusher_coord).unwrap().extra.get("bound_targets").is_some());
     assert_eq!(
         storage.ender_drives[&ender_coord].channel_id.as_deref(),
         Some("tool-ch")

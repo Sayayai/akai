@@ -11,8 +11,6 @@ pub const NETWORKS_COMMAND_ALIASES: &[&str] = &["networks", "ntw", "netex"];
 pub const PLAYER_SUBCOMMANDS: &[&str] = &[
     "help",
     "guide",
-    "craft",
-    "workbench",
     "status",
     "list",
     "inspect",
@@ -359,15 +357,10 @@ pub fn execute_command(cmd: NetworksCommand, ctx: &CommandContext) -> CommandOut
         }
 
         NetworksCommand::Craft => {
-            let Some(player_uuid) = ctx.sender_uuid else {
+            if ctx.sender_uuid.is_none() {
                 return CommandOutcome::err_msg(CommandMessage::new("networks.error.player_only"));
-            };
-            CommandOutcome::ok_msg(CommandMessage::new("networks.cmd.craft_opened")).with_action(
-                CommandAction::OpenWorkbench {
-                    player_uuid,
-                    craft_type: CraftType::EnhancedCraftingTable,
-                },
-            )
+            }
+            CommandOutcome::ok_msg(CommandMessage::new("networks.cmd.craft_hint"))
         }
 
         NetworksCommand::Status => CommandOutcome::ok_msg(
@@ -856,7 +849,7 @@ mod tests {
     }
 
     #[test]
-    fn craft_workbench_command_parses_executes_and_completes() {
+    fn craft_workbench_command_returns_recipe_hint_without_opening_gui() {
         assert_eq!(parse_command_line("/networks craft"), Ok(NetworksCommand::Craft));
         assert_eq!(parse_command_line("/ntw workbench"), Ok(NetworksCommand::Craft));
         assert_eq!(parse_command_line("/ntw wb"), Ok(NetworksCommand::Craft));
@@ -865,14 +858,8 @@ mod tests {
         let player_ctx = sample_context(false);
         let res = execute_command(NetworksCommand::Craft, &player_ctx);
         assert!(res.success);
-        assert_eq!(res.messages[0].i18n_key, "networks.cmd.craft_opened");
-        assert_eq!(
-            res.actions,
-            vec![CommandAction::OpenWorkbench {
-                player_uuid: 0x1234,
-                craft_type: CraftType::EnhancedCraftingTable,
-            }]
-        );
+        assert_eq!(res.messages[0].i18n_key, "networks.cmd.craft_hint");
+        assert!(res.actions.is_empty());
 
         let console_ctx = CommandContext {
             sender_uuid: None,
@@ -882,18 +869,8 @@ mod tests {
         assert!(!denied.success);
         assert_eq!(denied.messages[0].i18n_key, "networks.error.player_only");
 
-        let help_res = execute_command(NetworksCommand::Help, &player_ctx);
-        assert!(
-            help_res
-                .messages
-                .iter()
-                .any(|m| m.i18n_key == "networks.cmd.help_craft")
-        );
-
         let player_subs = suggest_subcommands("", false);
-        assert!(player_subs.contains(&"craft"));
-        assert!(player_subs.contains(&"workbench"));
-        assert_eq!(suggest_subcommands("cr", false), vec!["craft"]);
-        assert_eq!(suggest_subcommands("wo", false), vec!["workbench"]);
+        assert!(!player_subs.contains(&"craft"));
+        assert!(!player_subs.contains(&"workbench"));
     }
 }

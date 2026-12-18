@@ -149,7 +149,6 @@ fn test_tools_canonical_ids_item_mover_anti_overwrite_and_remote_tiers() {
         ("NTW_RAKE_2", ToolKind::NetworkRake),
         ("NTW_RAKE_3", ToolKind::NetworkRake),
         ("NTW_DEBUG_STICK", ToolKind::NetworkAdminDebugger),
-        ("NTW_EXPANSION_ITEM_FLOW_VIEWER", ToolKind::StatusViewer),
         ("NTW_EXPANSION_RUNE_COLLECT", ToolKind::CollectRune),
     ] {
         assert_eq!(
@@ -159,6 +158,16 @@ fn test_tools_canonical_ids_item_mover_anti_overwrite_and_remote_tiers() {
             id
         );
     }
+
+    assert_eq!(
+        ToolKind::from_item_id("NTW_EXPANSION_ITEM_FLOW_VIEWER"),
+        None,
+        "NTW_EXPANSION_ITEM_FLOW_VIEWER is a placeable block, not a tool"
+    );
+    assert!(
+        ToolKind::from_item_id("NTW_EXPANSION_ENDER_CHANNEL_CONTROLLER").is_some(),
+        "NTW_EXPANSION_ENDER_CHANNEL_CONTROLLER must resolve to a ToolKind"
+    );
 
     let diamond = ItemKey::vanilla("minecraft:diamond");
     let emerald = ItemKey::vanilla("minecraft:emerald");

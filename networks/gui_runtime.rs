@@ -38,6 +38,7 @@ pub struct GuiEffectBatch {
     pub give_items: Vec<(ItemKey, i64)>,
     pub consume_items: Vec<(ItemKey, i64)>,
     pub quantum_deposits: Vec<(BlockCoord, ItemKey, i64)>,
+    pub quantum_deposit_any: Vec<(BlockCoord, i64)>,
     pub deposit_all_to_controller: Option<BlockCoord>,
     pub reopen_kind: Option<GuiKind>,
     pub close_menu: bool,
@@ -191,7 +192,8 @@ pub fn gui_kind_for_machine(
         }
         NodeType::ExpansionWorkbench
         | NodeType::QuantumWorkbench
-        | NodeType::StorageUnitUpgradeTable => None,
+        | NodeType::StorageUnitUpgradeTable
+        | NodeType::NetworkCraftingTable => None,
         _ => Some(GuiKind::ExpansionGuide {
             category_index: 0,
             page: 0,
@@ -355,6 +357,7 @@ pub fn render_gui_kind(
             cell_uuid,
             page,
             filter,
+            ..
         } => {
             let snap = if let Some(cell) = storage.cells.get(cell_uuid) {
                 let short_id = &cell.cell_uuid[..cell.cell_uuid.len().min(8)];
@@ -724,18 +727,21 @@ pub fn apply_gui_action(
             batch.reopen_kind = Some(GuiKind::QuantumStorage { coord });
         }
         GuiAction::QuantumDeposit { coord, amount } => {
-            if let Some(q) = storage.quantum_storages.get(&coord)
-                && let Some(key) = q.item.clone()
-            {
+            if let Some(q) = storage.quantum_storages.get(&coord) {
                 let req = if q.void_excess {
                     amount.max(0)
                 } else {
                     amount.max(0).min(q.available_space())
                 };
                 if req > 0 {
-                    batch.consume_items.push((key.clone(), req));
-                    batch.quantum_deposits.push((coord, key, req));
-                    batch.dirty_quantums.push(coord);
+                    if let Some(key) = q.item.clone() {
+                        batch.consume_items.push((key.clone(), req));
+                        batch.quantum_deposits.push((coord, key, req));
+                        batch.dirty_quantums.push(coord);
+                    } else if !q.locked {
+                        batch.quantum_deposit_any.push((coord, req));
+                        batch.dirty_quantums.push(coord);
+                    }
                 }
             }
             batch.reopen_kind = Some(GuiKind::QuantumStorage { coord });
@@ -796,13 +802,34 @@ pub fn apply_gui_action(
             batch.reopen_kind = Some(GuiKind::NetworksDrawer { coord, page });
         }
         GuiAction::OpenCellBrowser { cell_uuid } => {
+            let drive_coord = gui_mgr.get_session(player_uuid).and_then(|s| match &s.kind {
+                GuiKind::CellBrowser { drive_coord, .. } => *drive_coord,
+                GuiKind::CellDrive { coord } | GuiKind::EnderDrive { coord } => Some(*coord),
+                _ => None,
+            });
             let kind = GuiKind::CellBrowser {
                 cell_uuid,
+                drive_coord,
                 page: 0,
                 filter: None,
             };
             gui_mgr.open_session(player_uuid, kind.clone());
             batch.reopen_kind = Some(kind);
+        }
+        GuiAction::CellWithdraw {
+            cell_uuid,
+            key,
+            amount,
+        } => {
+            if let Some(cell) = storage.cells.get_mut(&cell_uuid) {
+                let taken = cell.withdraw(&ItemRequest::new(key.clone(), amount.max(0)));
+                if taken > 0 {
+                    storage.mark_cell_dirty(&cell_uuid);
+                    batch.give_items.push((key, taken));
+                    batch.dirty_cells.push(cell_uuid);
+                }
+            }
+            batch.reopen_kind = gui_mgr.get_session(player_uuid).map(|s| s.kind.clone());
         }
         GuiAction::CycleCargoFacing { coord } => {
             if let Some(m) = graph.get_machine_mut(&coord) {
@@ -965,37 +992,53 @@ pub fn handle_player_chat_input(
     }
 }
 
-/// Collects all connected storage coordinates and their [`AccessMode`] for a discovered [`NetworkRoot`].
+/// Picks the first non-empty, deposit-able item from `inventory_items` and binds/deposits
+/// up to `max_amount` into an empty (or matching) `QuantumStorageState` at `coord`.
+/// Returns `Some((key, accepted))` if an item was deposited.
+pub fn deposit_first_inventory_item_to_quantum(
+    coord: BlockCoord,
+    max_amount: i64,
+    inventory_items: &[(ItemKey, i64)],
+    storage: &mut StorageRegistry,
+    ban_quantum_in_quantum: bool,
+) -> Option<(ItemKey, i64)> {
+    if max_amount <= 0 {
+        return None;
+    }
+    let q = storage.quantum_storages.get_mut(&coord)?;
+    let chosen = inventory_items.iter().find(|(key, amt)| {
+        *amt > 0
+            && !(ban_quantum_in_quantum && super::storage::is_quantum_storage_item(key))
+            && match &q.item {
+                Some(existing) => existing.matches(key, MatchOption::Exact),
+                None => !q.locked,
+            }
+    })?;
+    let key = chosen.0.clone();
+    let total_available: i64 = inventory_items
+        .iter()
+        .filter(|(k, amt)| *amt > 0 && k.matches(&key, MatchOption::Exact))
+        .fold(0i64, |acc, (_, amt)| acc.saturating_add(*amt));
+    let to_deposit = total_available.min(max_amount);
+    if to_deposit <= 0 {
+        return None;
+    }
+    let accepted = q.deposit(&key, to_deposit, MatchOption::Exact, ban_quantum_in_quantum);
+    if accepted > 0 {
+        storage.mark_quantum_dirty(coord);
+        Some((key, accepted))
+    } else {
+        None
+    }
+}
+
+/// Collects all connected storage coordinates and their [`AccessMode`] for a discovered [`NetworkRoot`],
+/// including directly adjacent storage blocks and respecting each machine's `access_mode`.
 pub fn collect_storage_access(
     graph: &NetworkGraph,
     root: &NetworkRoot,
 ) -> Vec<(BlockCoord, AccessMode)> {
-    let mut out = Vec::new();
-    for coord in &root.storage_monitors {
-        if let Some(m) = graph.get_machine(coord) {
-            out.push((coord.offset(m.facing, 1), AccessMode::ReadWrite));
-        }
-    }
-    for coord in &root.input_only_monitors {
-        if let Some(m) = graph.get_machine(coord) {
-            out.push((coord.offset(m.facing, 1), AccessMode::InputOnly));
-        }
-    }
-    for coord in &root.output_only_monitors {
-        if let Some(m) = graph.get_machine(coord) {
-            out.push((coord.offset(m.facing, 1), AccessMode::OutputOnly));
-        }
-    }
-    for coord in &root.cells {
-        out.push((coord.clone(), AccessMode::ReadWrite));
-    }
-    for coord in &root.cell_drives {
-        out.push((coord.clone(), AccessMode::ReadWrite));
-    }
-    for coord in &root.ender_drives {
-        out.push((coord.clone(), AccessMode::ReadWrite));
-    }
-    out
+    super::tick_engine::collect_storage_access(graph, root)
 }
 
 /// Builds a full localized [`GuideCatalog`] from the static `items` registry.
@@ -1618,6 +1661,7 @@ mod tests {
             (
                 GuiKind::CellBrowser {
                     cell_uuid: "cell-alpha".to_string(),
+                    drive_coord: None,
                     page: 0,
                     filter: None,
                 },

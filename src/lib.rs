@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use mod_api::{
     AddServerReloadListenersEvent, AnvilCraftPostEvent, AttackEntityEvent, BreakBlockEvent, ServerChatEvent,
-    ClientInformationUpdatedEvent, ContainerClickEvent, EntityInteractEvent, FileToIdConverter, Flow,
+    ClientInformationUpdatedEvent, ContainerClickEvent, DataPackFilesEvent, EntityInteractEvent,
+    FileToIdConverter, Flow,
     Hooks, Host, HostSide, Identifier, InstanceDirectory, InteractionResult, ItemTossEvent,
     LevelRandomHost, LivingDeathEvent, LivingIncomingDamageEvent, MenuClickedEvent,
     MenuClosedEvent, PermissionGatherNodesEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent,
@@ -154,6 +155,15 @@ impl Hooks for AkaiMod {
     fn permission_gather_nodes(&self, event: &mut PermissionGatherNodesEvent<'_>) {
         let cfg = self.current_config();
         permissions::gather_nodes(event.nodes, &cfg);
+    }
+
+    fn data_pack_files(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut DataPackFilesEvent<'_>,
+    ) {
+        let cfg = self.current_config();
+        self.networks.on_data_pack_files(event, &cfg.networks);
     }
 
     fn add_server_reload_listeners(

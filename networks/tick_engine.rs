@@ -922,6 +922,7 @@ pub fn tick_all_networks_budgeted(
                     write_back_machine(graph, coord, machine);
                     record_cargo_stats(&mut report, stats);
                 }
+                NodeType::NetworkCraftingTable => {}
                 _ => {}
             }
         }
@@ -938,6 +939,7 @@ pub fn tick_all_networks_budgeted(
                 .chain_engines
                 .remove(coord)
                 .unwrap_or_else(|| build_chain_engine(&machine, kind, cfg));
+            sync_chain_engine_from_machine(&mut engine, &machine, cfg);
             let stats = {
                 let mut bridge = LiveNetworkBridge::new(
                     ctrl.clone(),
@@ -1153,6 +1155,70 @@ fn build_chain_engine(
     }
 
     engine
+}
+
+fn sync_chain_engine_from_machine(
+    engine: &mut ChainTransportEngine,
+    machine: &NetworkMachineData,
+    cfg: &NetworksConfig,
+) {
+    let mut needs_invalidate = false;
+    if engine.facing != machine.facing {
+        engine.facing = machine.facing;
+        needs_invalidate = true;
+    }
+    let next_max_distance = if machine.max_distance > 0 {
+        machine.max_distance.min(cfg.chain.max_distance)
+    } else {
+        cfg.chain.max_distance
+    };
+    if engine.max_distance != next_max_distance {
+        engine.max_distance = next_max_distance;
+        needs_invalidate = true;
+    }
+    engine.work_mode = machine.work_mode;
+    engine.filter_mode = machine.filter_mode;
+    engine.match_option = machine.match_option;
+    engine.templates = machine.template_items.clone();
+    if machine.custom_amount > 0 {
+        engine.per_target_limit = i64::from(machine.custom_amount);
+    }
+    engine.power_cost = machine.power_rate.max(0);
+
+    let targets = machine
+        .extra
+        .get("bound_targets")
+        .and_then(|v| serde_json::from_value::<Vec<BlockCoord>>(v.clone()).ok())
+        .unwrap_or_default();
+    if engine.bound_targets != targets {
+        engine.bound_targets = targets;
+        needs_invalidate = true;
+    }
+
+    if let Some(dm) = machine
+        .extra
+        .get("distance_modules")
+        .and_then(|v| v.as_u64())
+    {
+        if engine.distance_modules != dm as u32 {
+            engine.distance_modules = dm as u32;
+            needs_invalidate = true;
+        }
+    }
+    if let Some(em) = machine
+        .extra
+        .get("expansion_modules")
+        .and_then(|v| v.as_u64())
+    {
+        if engine.expansion_modules != em as u32 {
+            engine.expansion_modules = em as u32;
+            needs_invalidate = true;
+        }
+    }
+
+    if needs_invalidate {
+        engine.invalidate_cache();
+    }
 }
 
 fn build_auto_crafter_from_machine(

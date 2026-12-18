@@ -370,7 +370,7 @@ pub fn vanilla_block_for_item(def: &NetworkItemDef) -> Option<&'static str> {
         NodeType::CellDrive | NodeType::EnderDrive => "minecraft:ender_chest",
         NodeType::CellCleaner => "minecraft:cartography_table",
         NodeType::CellConverter => "minecraft:smithing_table",
-        NodeType::CellQuantumConverter => "minecraft:anvil",
+        NodeType::CellQuantumConverter => "minecraft:chiseled_deepslate",
 
         // Item Transport / Cargo / Line Transfer
         NodeType::Import
@@ -390,12 +390,12 @@ pub fn vanilla_block_for_item(def: &NetworkItemDef) -> Option<&'static str> {
         | NodeType::LineTransferVanillaPusher => "minecraft:dropper",
         NodeType::Transfer | NodeType::LineTransfer => "minecraft:dispenser",
         NodeType::Cutter => "minecraft:stonecutter",
-        NodeType::Paster => "minecraft:sticky_piston",
+        NodeType::Paster => "minecraft:green_glazed_terracotta",
         NodeType::Purger | NodeType::AdvancedPurger => "minecraft:observer",
 
         // Chain Transport
         NodeType::ChainGrabber | NodeType::ChainPusher | NodeType::ChainTransceiver => {
-            "minecraft:chain"
+            "minecraft:iron_bars"
         }
 
         // Power
@@ -407,7 +407,7 @@ pub fn vanilla_block_for_item(def: &NetworkItemDef) -> Option<&'static str> {
         NodeType::WirelessTransmitter | NodeType::AdvancedWirelessTransmitter => {
             "minecraft:end_rod"
         }
-        NodeType::WirelessReceiver => "minecraft:sculk_sensor",
+        NodeType::WirelessReceiver => "minecraft:purpur_pillar",
 
         // Automation & Assembly
         NodeType::Crafter
@@ -429,6 +429,7 @@ pub fn vanilla_block_for_item(def: &NetworkItemDef) -> Option<&'static str> {
         NodeType::Offsetter => "minecraft:grindstone",
 
         // Workbenches
+        NodeType::NetworkCraftingTable => "minecraft:crafting_table",
         NodeType::ExpansionWorkbench => "minecraft:smithing_table",
         NodeType::QuantumWorkbench => "minecraft:enchanting_table",
         NodeType::StorageUnitUpgradeTable => "minecraft:cartography_table",
@@ -5442,6 +5443,24 @@ static ITEMS: &[NetworkItemDef] = &[
         is_tool: false,
     },
     NetworkItemDef {
+        id: "NTW_CRAFTING_TABLE",
+        category: ItemCategory::Workbenches,
+        node_type: Some(NodeType::NetworkCraftingTable),
+        vanilla_block: "minecraft:crafting_table",
+        vanilla_item: "minecraft:crafting_table",
+        head_texture: None,
+        name_zh: "网络工作台",
+        name_en: "Network Crafting Table",
+        lore_zh: &["在原版工作台用 4 个木板 + 5 个绿宝石合成", "放置后右键打开增强型工作台，合成网络拓展基础物品"],
+        lore_en: &["Crafted in a vanilla crafting table with 4 planks + 5 emeralds.", "Place and right-click to open the Enhanced Crafting Table."],
+        capacity: 0,
+        power_capacity: 0,
+        power_rate: 0,
+        max_distance: 0,
+        tier: 1,
+        is_tool: false,
+    },
+    NetworkItemDef {
         id: "NTW_EXPANSION_WORKBENCH",
         category: ItemCategory::Workbenches,
         node_type: Some(NodeType::ExpansionWorkbench),
@@ -8060,6 +8079,18 @@ static RECIPES: &[NetworkRecipeDef] = &[
         craft_type: CraftType::ExpansionWorkbench,
         ingredients: ["NTW_OPTIC_STAR", "NTW_ADVANCED_NANOBOTS", "NTW_OPTIC_STAR", "NTW_EXPANSION_AUTO_PRESSURE_CHAMBER_WITHHOLDING", "NTW_EMPOWERED_AI_CORE", "NTW_EXPANSION_AUTO_PRESSURE_CHAMBER_WITHHOLDING", "NTW_OPTIC_STAR", "NTW_ADVANCED_NANOBOTS", "NTW_OPTIC_STAR"],
     },
+    NetworkRecipeDef {
+        output_id: "NTW_CRAFTING_TABLE",
+        output_amount: 1,
+        craft_type: CraftType::CraftingTable,
+        ingredients: ["minecraft:oak_planks", "minecraft:emerald", "minecraft:oak_planks", "minecraft:emerald", "minecraft:emerald", "minecraft:emerald", "minecraft:oak_planks", "minecraft:emerald", "minecraft:oak_planks"],
+    },
+    NetworkRecipeDef {
+        output_id: "NTW_EXPANSION_INFO_TOOL",
+        output_amount: 1,
+        craft_type: CraftType::EnhancedCraftingTable,
+        ingredients: ["NTW_OPTIC_GLASS", "minecraft:paper", "NTW_OPTIC_GLASS", "minecraft:paper", "NTW_SYNTHETIC_EMERALD_SHARD", "minecraft:paper", "NTW_OPTIC_GLASS", "minecraft:paper", "NTW_OPTIC_GLASS"],
+    },
 ];
 
 #[cfg(test)]
@@ -8285,7 +8316,7 @@ mod tests {
     #[test]
     fn every_survival_item_has_a_recipe_and_no_grid_collisions() {
         // Strictly admin-only debug tools (RecipeType.NULL + op-only in NetworksExpansion)
-        const ADMIN_ONLY_IDS: &[&str] = &["NTW_DEBUG_STICK", "NTW_EXPANSION_INFO_TOOL"];
+        const ADMIN_ONLY_IDS: &[&str] = &["NTW_DEBUG_STICK"];
 
         let recipe_outputs: HashSet<&str> = all_recipes().iter().map(|r| r.output_id).collect();
         let mut missing = Vec::new();
@@ -8427,8 +8458,24 @@ mod tests {
             Some("minecraft:lightning_rod")
         );
         assert_eq!(
+            vanilla_block_for_item(find_item("NTW_CRAFTING_TABLE").unwrap()),
+            Some("minecraft:crafting_table")
+        );
+        assert_eq!(
             vanilla_block_for_item(find_item("NTW_EXPANSION_CHAIN_GRABBER").unwrap()),
-            Some("minecraft:chain")
+            Some("minecraft:iron_bars")
+        );
+        assert_eq!(
+            vanilla_block_for_item(find_item("NTW_EXPANSION_CELL_QUANTUM_CONVERTER").unwrap()),
+            Some("minecraft:chiseled_deepslate")
+        );
+        assert_eq!(
+            vanilla_block_for_item(find_item("NTW_NETWORK_WIRELESS_RECEIVER").unwrap()),
+            Some("minecraft:purpur_pillar")
+        );
+        assert_eq!(
+            vanilla_block_for_item(find_item("NTW_CONTROL_V").unwrap()),
+            Some("minecraft:green_glazed_terracotta")
         );
         assert_eq!(
             vanilla_block_for_item(find_item("NTW_AUTO_CRAFTER").unwrap()),

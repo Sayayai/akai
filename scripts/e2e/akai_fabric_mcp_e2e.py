@@ -638,6 +638,7 @@ def launch_fabric_mcp_client(
         env.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
         env.setdefault("GALLIUM_DRIVER", "llvmpipe")
         env.setdefault("MESA_GL_VERSION_OVERRIDE", "4.6")
+        env["SDL_VIDEO_X11_XINPUT2"] = "0"
 
     # Ensure offline account exists and is selected
     subprocess.run(

@@ -528,6 +528,7 @@ pub enum NodeType {
     AssemblyWorkshop,
 
     // Utility / Workbenches / Misc
+    NetworkCraftingTable,
     ExpansionWorkbench,
     QuantumWorkbench,
     StorageUnitUpgradeTable,
@@ -545,6 +546,7 @@ impl NodeType {
                 | NodeType::QuantumStorage
                 | NodeType::NetworksDrawer
                 | NodeType::SimpleStorageChest
+                | NodeType::NetworkCraftingTable
                 | NodeType::ExpansionWorkbench
                 | NodeType::QuantumWorkbench
                 | NodeType::StorageUnitUpgradeTable
@@ -867,6 +869,7 @@ impl ItemKey {
             || base.ends_with("_leggings")
             || base.ends_with("_boots")
             || base.ends_with("shulker_box")
+            || base.starts_with("music_disc_")
             || matches!(
                 base,
                 "bow"
@@ -885,6 +888,10 @@ impl ItemKey {
                     | "lava_bucket"
                     | "milk_bucket"
                     | "totem_of_undying"
+                    | "spyglass"
+                    | "bundle"
+                    | "chest_minecart"
+                    | "debug_stick"
             )
         {
             1

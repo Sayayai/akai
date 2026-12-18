@@ -62,14 +62,14 @@ impl ToolKind {
             }
             "NTW_EXPANSION_ITEM_MOVER" | "ITEM_MOVER" => Some(Self::ItemMover),
             "NTW_EXPANSION_INFO_TOOL" | "NETWORKS_INFO_TOOL" => Some(Self::NetworksInfoTool),
-            "NTW_EXPANSION_STATUS_VIEWER" | "NTW_EXPANSION_ITEM_FLOW_VIEWER" | "STATUS_VIEWER" => Some(Self::StatusViewer),
+            "NTW_EXPANSION_STATUS_VIEWER" | "STATUS_VIEWER" => Some(Self::StatusViewer),
             "NTW_EXPANSION_CHAIN_BRUSH" | "CHAIN_BRUSH" => Some(Self::ChainBrush),
             "NTW_EXPANSION_CHAIN_CONFIGURATOR" | "CHAIN_CONFIGURATOR" => {
                 Some(Self::ChainConfigurator)
             }
-            "NTW_EXPANSION_CHANNEL_CONFIGURATOR" | "CHANNEL_CONFIGURATOR" => {
-                Some(Self::ChannelConfigurator)
-            }
+            "NTW_EXPANSION_CHANNEL_CONFIGURATOR"
+            | "NTW_EXPANSION_ENDER_CHANNEL_CONTROLLER"
+            | "CHANNEL_CONFIGURATOR" => Some(Self::ChannelConfigurator),
             "NTW_EXPANSION_CONTAINER_FILLER" | "CONTAINER_FILLER" => Some(Self::ContainerFiller),
             "NTW_EXPANSION_COLLECT_RUNE" | "NTW_EXPANSION_RUNE_COLLECT" | "COLLECT_RUNE" => Some(Self::CollectRune),
             _ => None,

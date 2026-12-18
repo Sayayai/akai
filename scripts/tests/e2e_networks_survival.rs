@@ -13,11 +13,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use akai::modules::networks::gui::{ClickType, SlotTag};
+use akai::modules::networks::NetworksModule;
+use akai::modules::networks::config::NetworksConfig;
+use akai::modules::networks::gui::{ClickType, GuiKind, GuiSessionManager, SlotTag};
 use akai::modules::networks::items::{
     all_items, all_recipes, find_item, match_recipe, recipes_for_output, to_item_key,
 };
-use akai::modules::networks::types::{CraftType, ItemKey, StoredItemStack};
+use akai::modules::networks::types::{BlockCoord, CraftType, ItemKey, StoredItemStack};
+use mod_api::DataPackFilesEvent;
 use akai::modules::networks::workbench_gui::{
     CLEAR_MATRIX_SLOT, CLOSE_SLOT, CRAFT_X1_SLOT, CRAFT_X64_SLOT, INFO_BADGE_SLOT, MATRIX_SLOTS,
     MockPlayerInventory, NEXT_RECIPE_PAGE_SLOT, OUTPUT_SLOT, PREV_RECIPE_PAGE_SLOT,
@@ -28,7 +31,7 @@ use akai::modules::networks::workbench_gui::{
 };
 
 /// Admin/debug-only tools that are intentionally not survival-craftable.
-const ADMIN_ONLY_ITEMS: &[&str] = &["NTW_DEBUG_STICK", "NTW_EXPANSION_INFO_TOOL"];
+const ADMIN_ONLY_ITEMS: &[&str] = &["NTW_DEBUG_STICK"];
 
 fn is_valid_minecraft_id(id: &str) -> bool {
     let Some(path) = id.strip_prefix("minecraft:") else {
@@ -197,10 +200,18 @@ fn test_all_159_items_recipe_and_vanilla_block_integrity() {
     let reg_en = build_full_recipe_registry(false);
     let total_wb_zh = recipes_for_workbench(&reg_zh, CraftType::EnhancedCraftingTable).len()
         + recipes_for_workbench(&reg_zh, CraftType::ExpansionWorkbench).len()
-        + recipes_for_workbench(&reg_zh, CraftType::QuantumWorkbench).len();
+        + recipes_for_workbench(&reg_zh, CraftType::QuantumWorkbench).len()
+        + recipes_for_workbench(&reg_zh, CraftType::CraftingTable)
+            .iter()
+            .filter(|r| r.id.starts_with("ne:"))
+            .count();
     let total_wb_en = recipes_for_workbench(&reg_en, CraftType::EnhancedCraftingTable).len()
         + recipes_for_workbench(&reg_en, CraftType::ExpansionWorkbench).len()
-        + recipes_for_workbench(&reg_en, CraftType::QuantumWorkbench).len();
+        + recipes_for_workbench(&reg_en, CraftType::QuantumWorkbench).len()
+        + recipes_for_workbench(&reg_en, CraftType::CraftingTable)
+            .iter()
+            .filter(|r| r.id.starts_with("ne:"))
+            .count();
     assert_eq!(total_wb_zh, recipes.len());
     assert_eq!(total_wb_en, recipes.len());
 }
@@ -886,4 +897,501 @@ fn test_workbench_gui_54_slots_autofill_pagination_and_batch64() {
         WorkbenchClickOutcome::MissingIngredients { .. }
     ));
     assert_eq!(batch_inv.count_item(&shard_recipe.output.key), 3 * 70);
+}
+
+#[test]
+fn test_network_crafting_table_datapack_recipe_4_planks_5_emeralds() {
+    let module = NetworksModule::new();
+    let cfg = NetworksConfig::default();
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut event = DataPackFilesEvent { files: &mut files };
+
+    module.on_data_pack_files(&mut event, &cfg);
+
+    let (_, bytes) = files
+        .iter()
+        .find(|(path, _)| path == "recipe/akai:network_crafting_table")
+        .expect("expected datapack recipe 'recipe/akai:network_crafting_table' to be emitted");
+
+    let json: serde_json::Value =
+        serde_json::from_slice(bytes).expect("datapack recipe JSON must be valid");
+
+    assert_eq!(json["type"], "minecraft:crafting_shaped");
+    assert_eq!(
+        json["pattern"],
+        serde_json::json!(["EPE", "PEP", "EPE"])
+    );
+    assert_eq!(json["key"]["E"], "minecraft:emerald");
+    assert_eq!(json["key"]["P"], "#minecraft:planks");
+    assert_eq!(
+        json["result"]["components"]["minecraft:custom_data"]["akai_network_item"],
+        "NTW_CRAFTING_TABLE"
+    );
+}
+
+#[test]
+fn test_craft_every_single_survival_item_from_vanilla_in_topological_order() {
+    let zh = true;
+    let recipes = build_full_recipe_registry(zh);
+
+    // Every item in all_items() except NTW_DEBUG_STICK (admin-only) and
+    // NTW_CRAFTING_TABLE (vanilla crafting table datapack recipe) must be
+    // craftable on EnhancedCraftingTable, ExpansionWorkbench, or QuantumWorkbench.
+    let expected_survival_items: HashSet<&str> = all_items()
+        .iter()
+        .map(|d| d.id)
+        .filter(|id| *id != "NTW_DEBUG_STICK" && *id != "NTW_CRAFTING_TABLE")
+        .collect();
+    assert!(
+        expected_survival_items.len() >= 316,
+        "expected at least 316 survival-craftable items, found {}",
+        expected_survival_items.len()
+    );
+
+    // Collect one canonical workbench recipe per survival item.
+    let mut recipe_by_output: HashMap<&str, &akai::modules::networks::items::NetworkRecipeDef> =
+        HashMap::with_capacity(expected_survival_items.len());
+    for rec in all_recipes() {
+        if rec.output_id == "NTW_CRAFTING_TABLE" {
+            continue;
+        }
+        assert!(
+            matches!(
+                rec.craft_type,
+                CraftType::EnhancedCraftingTable
+                    | CraftType::ExpansionWorkbench
+                    | CraftType::QuantumWorkbench
+            ),
+            "unexpected workbench craft_type {:?} for {}",
+            rec.craft_type,
+            rec.output_id
+        );
+        recipe_by_output.entry(rec.output_id).or_insert(rec);
+    }
+
+    let missing_recipes: Vec<&str> = expected_survival_items
+        .iter()
+        .copied()
+        .filter(|id| !recipe_by_output.contains_key(id))
+        .collect();
+    assert!(
+        missing_recipes.is_empty(),
+        "survival items missing workbench recipes: {missing_recipes:?}"
+    );
+
+    // Topologically sort all survival workbench recipes so every custom ingredient
+    // is crafted before any recipe that consumes it.
+    let mut topo_order: Vec<&akai::modules::networks::items::NetworkRecipeDef> =
+        Vec::with_capacity(recipe_by_output.len());
+    let mut resolved: HashSet<&str> = HashSet::with_capacity(recipe_by_output.len());
+    let mut remaining: Vec<&akai::modules::networks::items::NetworkRecipeDef> =
+        recipe_by_output.values().copied().collect();
+    remaining.sort_by_key(|r| r.output_id);
+
+    while !remaining.is_empty() {
+        let mut next_remaining = Vec::new();
+        let mut progressed = false;
+        for rec in remaining {
+            let deps_ready = rec.ingredients.iter().all(|ing| {
+                ing.is_empty() || ing.starts_with("minecraft:") || resolved.contains(*ing)
+            });
+            if deps_ready {
+                resolved.insert(rec.output_id);
+                topo_order.push(rec);
+                progressed = true;
+            } else {
+                next_remaining.push(rec);
+            }
+        }
+        assert!(
+            progressed,
+            "cycle or unresolved dependency detected in survival recipes: {:?}",
+            next_remaining.iter().map(|r| r.output_id).collect::<Vec<_>>()
+        );
+        remaining = next_remaining;
+    }
+
+    assert_eq!(topo_order.len(), expected_survival_items.len());
+
+    // Reverse pass over topological order to compute exact craft counts and exact
+    // vanilla raw material requirements so every single item is crafted at least once
+    // starting strictly from vanilla items.
+    let mut custom_demand: HashMap<&str, i64> = HashMap::new();
+    let mut vanilla_demand: HashMap<&str, i64> = HashMap::new();
+    let mut craft_counts: Vec<i64> = vec![0; topo_order.len()];
+
+    for (idx, rec) in topo_order.iter().enumerate().rev() {
+        let needed_units = custom_demand.get(rec.output_id).copied().unwrap_or(0).max(1);
+        let out_per_craft = i64::from(rec.output_amount);
+        let times = (needed_units + out_per_craft - 1) / out_per_craft;
+        craft_counts[idx] = times;
+
+        for ing in rec.ingredients {
+            if ing.is_empty() {
+                continue;
+            }
+            if ing.starts_with("minecraft:") {
+                *vanilla_demand.entry(ing).or_insert(0) += times;
+            } else {
+                *custom_demand.entry(ing).or_insert(0) += times;
+            }
+        }
+    }
+
+    // Seed MockPlayerInventory with ONLY the exact vanilla raw materials required.
+    let mut inv = MockPlayerInventory::new();
+    for (&vanilla_id, &amount) in &vanilla_demand {
+        inv = inv.with_item(vanilla_key(vanilla_id), amount);
+    }
+    assert!(
+        inv.items
+            .keys()
+            .all(|k| k.custom_item_id.is_none() && k.item_id.starts_with("minecraft:")),
+        "initial inventory must contain strictly vanilla raw materials"
+    );
+
+    // Precompute recipe slot positions per workbench CraftType.
+    let mut wb_recipe_positions: HashMap<CraftType, HashMap<String, (usize, usize)>> =
+        HashMap::new();
+    for ct in [
+        CraftType::EnhancedCraftingTable,
+        CraftType::ExpansionWorkbench,
+        CraftType::QuantumWorkbench,
+    ] {
+        let list = recipes_for_workbench(&recipes, ct);
+        let mut map = HashMap::with_capacity(list.len());
+        for (i, r) in list.iter().enumerate() {
+            if let Some(cid) = r.output.key.custom_item_id.as_deref() {
+                let page = i / RECIPE_SLOTS.len();
+                let slot_offset = i % RECIPE_SLOTS.len();
+                map.entry(cid.to_string()).or_insert((page, slot_offset));
+            }
+        }
+        wb_recipe_positions.insert(ct, map);
+    }
+
+    // Craft EVERY SINGLE survival item in topological order through WorkbenchSession
+    // + handle_workbench_click (RECIPE_SLOTS -> CRAFT_X1_SLOT).
+    let mut crafted_items: HashSet<&str> = HashSet::with_capacity(topo_order.len());
+    for (idx, rec) in topo_order.iter().enumerate() {
+        let total_times = craft_counts[idx];
+        assert!(total_times >= 1);
+
+        let (page, slot_offset) = wb_recipe_positions
+            .get(&rec.craft_type)
+            .and_then(|m| m.get(rec.output_id))
+            .copied()
+            .unwrap_or_else(|| {
+                panic!(
+                    "recipe for {} not found in {:?} workbench recipe strip",
+                    rec.output_id, rec.craft_type
+                )
+            });
+
+        let mut session = WorkbenchSession::new(None, rec.craft_type, zh);
+        session.recipe_page = page;
+
+        // 1. Click the recipe slot in RECIPE_SLOTS to auto-fill the 3x3 matrix.
+        let select_outcome = handle_workbench_click(
+            &mut session,
+            RECIPE_SLOTS[slot_offset],
+            ClickType::Left,
+            &recipes,
+            &mut inv,
+        );
+        assert_eq!(
+            select_outcome,
+            WorkbenchClickOutcome::Redraw,
+            "failed to select {} from RECIPE_SLOTS[{}] on page {} of {:?}",
+            rec.output_id,
+            slot_offset,
+            page,
+            rec.craft_type
+        );
+
+        // 2. Always execute at least one CRAFT_X1_SLOT click for every single item.
+        let first_craft = handle_workbench_click(
+            &mut session,
+            CRAFT_X1_SLOT,
+            ClickType::Left,
+            &recipes,
+            &mut inv,
+        );
+        match first_craft {
+            WorkbenchClickOutcome::Crafted { output, times } => {
+                assert_eq!(times, 1, "expected times=1 for CRAFT_X1_SLOT on {}", rec.output_id);
+                assert_eq!(
+                    output.key.custom_item_id.as_deref(),
+                    Some(rec.output_id),
+                    "crafted item ID mismatch"
+                );
+                assert_eq!(output.amount, i64::from(rec.output_amount));
+            }
+            other => panic!(
+                "failed to craft {} on {:?} via CRAFT_X1_SLOT: {:?}",
+                rec.output_id, rec.craft_type, other
+            ),
+        }
+
+        // 3. Craft any additional required intermediate copies (exact count, no over-craft).
+        let mut rem = total_times - 1;
+        while rem >= 64 {
+            let batch = handle_workbench_click(
+                &mut session,
+                CRAFT_X64_SLOT,
+                ClickType::Left,
+                &recipes,
+                &mut inv,
+            );
+            match batch {
+                WorkbenchClickOutcome::Crafted { output, times } => {
+                    assert_eq!(times, 64, "expected exact 64x batch craft for {}", rec.output_id);
+                    assert_eq!(output.key.custom_item_id.as_deref(), Some(rec.output_id));
+                }
+                other => panic!(
+                    "failed 64x intermediate craft for {}: {:?}",
+                    rec.output_id, other
+                ),
+            }
+            rem -= 64;
+        }
+        for _ in 0..rem {
+            let extra = handle_workbench_click(
+                &mut session,
+                CRAFT_X1_SLOT,
+                ClickType::Left,
+                &recipes,
+                &mut inv,
+            );
+            match extra {
+                WorkbenchClickOutcome::Crafted { output, times } => {
+                    assert_eq!(times, 1);
+                    assert_eq!(output.key.custom_item_id.as_deref(), Some(rec.output_id));
+                }
+                other => panic!(
+                    "failed extra 1x intermediate craft for {}: {:?}",
+                    rec.output_id, other
+                ),
+            }
+        }
+
+        crafted_items.insert(rec.output_id);
+    }
+
+    // Assert 100% craft success and zero missing items.
+    let uncrafted: Vec<&str> = expected_survival_items
+        .difference(&crafted_items)
+        .copied()
+        .collect();
+    assert!(
+        uncrafted.is_empty(),
+        "uncrafted survival items remain: {uncrafted:?}"
+    );
+    assert_eq!(crafted_items.len(), expected_survival_items.len());
+
+    // Exact material conservation: all seeded vanilla raw materials were consumed.
+    for &vanilla_id in vanilla_demand.keys() {
+        assert_eq!(
+            inv.count_item(&vanilla_key(vanilla_id)),
+            0,
+            "unexpected leftover vanilla material {vanilla_id}"
+        );
+    }
+}
+
+#[test]
+fn test_workbench_all_pages_and_stale_window_close_no_freeze() {
+    let recipes = build_full_recipe_registry(true);
+    let mut inv = MockPlayerInventory::new();
+
+    // 1. Exhaustively walk EVERY page (Page 1 -> 2 -> ... -> last -> back to 1)
+    //    and click EVERY recipe slot on all 3 survival workbenches.
+    for craft_type in [
+        CraftType::EnhancedCraftingTable,
+        CraftType::ExpansionWorkbench,
+        CraftType::QuantumWorkbench,
+    ] {
+        let wb_recipes = recipes_for_workbench(&recipes, craft_type);
+        assert!(
+            !wb_recipes.is_empty(),
+            "{:?} must have at least one registered recipe",
+            craft_type
+        );
+        let per_page = RECIPE_SLOTS.len();
+        let total_pages = wb_recipes.len().div_ceil(per_page);
+        let mut session = WorkbenchSession::new(None, craft_type, true);
+
+        // Forward pass: Page 1 -> 2 -> ... -> last page
+        for page in 0..total_pages {
+            assert_eq!(session.recipe_page, page);
+            let view = render_workbench_gui(&session, &recipes, &inv);
+            assert_eq!(view.rows, 6);
+            assert_eq!(view.slot_count(), 54);
+            assert!(
+                view.title
+                    .contains(&format!("({}/{})", page + 1, total_pages)),
+                "{:?} title '{}' missing page indicator ({}/{})",
+                craft_type,
+                view.title,
+                page + 1,
+                total_pages
+            );
+
+            // Click every single slot in RECIPE_SLOTS on this page
+            for (offset, &slot_pos) in RECIPE_SLOTS.iter().enumerate() {
+                let recipe_idx = page * per_page + offset;
+                let outcome = handle_workbench_click(
+                    &mut session,
+                    slot_pos,
+                    ClickType::Left,
+                    &recipes,
+                    &mut inv,
+                );
+                if let Some(expected_recipe) = wb_recipes.get(recipe_idx) {
+                    assert_eq!(
+                        outcome,
+                        WorkbenchClickOutcome::Redraw,
+                        "{:?} page {} slot {} should auto-fill recipe {}",
+                        craft_type,
+                        page + 1,
+                        offset,
+                        expected_recipe.id
+                    );
+                    assert_eq!(session.matrix, expected_recipe.inputs);
+                    let preview = render_workbench_gui(&session, &recipes, &inv);
+                    assert_eq!(
+                        preview.slots[OUTPUT_SLOT]
+                            .as_ref()
+                            .and_then(|s| s.item_key.as_ref()),
+                        Some(&expected_recipe.output.key),
+                        "{:?} OUTPUT_SLOT preview mismatch for {}",
+                        craft_type,
+                        expected_recipe.id
+                    );
+                } else {
+                    assert_eq!(
+                        outcome,
+                        WorkbenchClickOutcome::NoOp,
+                        "{:?} trailing empty recipe slot {} on last page must be NoOp",
+                        craft_type,
+                        offset
+                    );
+                }
+            }
+
+            if page + 1 < total_pages {
+                assert_eq!(
+                    handle_workbench_click(
+                        &mut session,
+                        NEXT_RECIPE_PAGE_SLOT,
+                        ClickType::Left,
+                        &recipes,
+                        &mut inv,
+                    ),
+                    WorkbenchClickOutcome::Redraw
+                );
+                assert_eq!(session.recipe_page, page + 1);
+            } else {
+                // On last page, NextPage must be NoOp without panicking or wrapping
+                assert_eq!(
+                    handle_workbench_click(
+                        &mut session,
+                        NEXT_RECIPE_PAGE_SLOT,
+                        ClickType::Left,
+                        &recipes,
+                        &mut inv,
+                    ),
+                    WorkbenchClickOutcome::NoOp
+                );
+                assert_eq!(session.recipe_page, total_pages - 1);
+            }
+        }
+
+        // Backward pass: last page -> ... -> Page 1
+        for expected_page in (0..total_pages.saturating_sub(1)).rev() {
+            assert_eq!(
+                handle_workbench_click(
+                    &mut session,
+                    PREV_RECIPE_PAGE_SLOT,
+                    ClickType::Left,
+                    &recipes,
+                    &mut inv,
+                ),
+                WorkbenchClickOutcome::Redraw
+            );
+            assert_eq!(session.recipe_page, expected_page);
+            let view = render_workbench_gui(&session, &recipes, &inv);
+            assert!(
+                view.title
+                    .contains(&format!("({}/{})", expected_page + 1, total_pages)),
+                "{:?} backward title '{}' missing ({}/{})",
+                craft_type,
+                view.title,
+                expected_page + 1,
+                total_pages
+            );
+        }
+
+        // Back on Page 1: PrevPage must be NoOp
+        assert_eq!(session.recipe_page, 0);
+        assert_eq!(
+            handle_workbench_click(
+                &mut session,
+                PREV_RECIPE_PAGE_SLOT,
+                ClickType::Left,
+                &recipes,
+                &mut inv,
+            ),
+            WorkbenchClickOutcome::NoOp
+        );
+        assert_eq!(session.recipe_page, 0);
+    }
+
+    // 2. Stale window ID protection: delayed MenuClosedEvent for window N must NEVER
+    //    evict newly opened window N+1 (preventing GUI freeze on rapid page turns).
+    let mut gui_mgr = GuiSessionManager::new();
+    let player_uuid: u128 = 0x5A7A_0001;
+    let coord = BlockCoord::new("minecraft:overworld", 10, 64, -20);
+
+    // Open window N = 1
+    gui_mgr.open_session(player_uuid, GuiKind::QuantumStorage { coord: coord.clone() });
+    gui_mgr.set_session_window(player_uuid, 1);
+    assert_eq!(gui_mgr.session_window(player_uuid), Some(1));
+
+    // Rapid pagination opens window N+1 = 2 before MenuClosedEvent(window=1) arrives
+    gui_mgr.open_session(player_uuid, GuiKind::QuantumStorage { coord: coord.clone() });
+    gui_mgr.set_session_window(player_uuid, 2);
+    assert_eq!(gui_mgr.session_window(player_uuid), Some(2));
+
+    // Delayed close for stale window 1 must NOT evict active window 2
+    assert!(
+        gui_mgr.close_session_if_window(player_uuid, 1).is_none(),
+        "stale MenuClosedEvent for window 1 must be ignored"
+    );
+    assert!(
+        gui_mgr.get_session(player_uuid).is_some(),
+        "active session for window 2 must remain open"
+    );
+    assert_eq!(gui_mgr.session_window(player_uuid), Some(2));
+
+    // Repeat across multiple rapid page turns (2 -> 3 -> 4)
+    for next_win in 3..=5 {
+        gui_mgr.open_session(player_uuid, GuiKind::QuantumStorage { coord: coord.clone() });
+        gui_mgr.set_session_window(player_uuid, next_win);
+        for stale_win in 1..next_win {
+            assert!(
+                gui_mgr.close_session_if_window(player_uuid, stale_win).is_none(),
+                "stale close for window {stale_win} must not evict window {next_win}"
+            );
+            assert_eq!(gui_mgr.session_window(player_uuid), Some(next_win));
+        }
+    }
+
+    // Matching close for the current active window (5) DOES close cleanly
+    let closed = gui_mgr
+        .close_session_if_window(player_uuid, 5)
+        .expect("matching window 5 close must evict the session");
+    assert_eq!(closed.window, Some(5));
+    assert!(gui_mgr.get_session(player_uuid).is_none());
+    assert_eq!(gui_mgr.active_session_count(), 0);
 }

@@ -66,6 +66,8 @@ pub struct WorkbenchSession {
     pub matrix: [Option<ItemKey>; 9],
     pub recipe_page: usize,
     pub zh: bool,
+    pub window: Option<i32>,
+    pub last_title: String,
 }
 
 impl WorkbenchSession {
@@ -76,6 +78,8 @@ impl WorkbenchSession {
             matrix: Default::default(),
             recipe_page: 0,
             zh,
+            window: None,
+            last_title: String::new(),
         }
     }
 
@@ -262,6 +266,8 @@ pub fn workbench_title(craft_type: CraftType, zh: bool) -> &'static str {
 /// `NodeType::StorageUnitUpgradeTable` ("存储单元升级台").
 pub fn workbench_title_for_node(node_type: NodeType, zh: bool) -> &'static str {
     match (node_type, zh) {
+        (NodeType::NetworkCraftingTable, true) => "网络工作台",
+        (NodeType::NetworkCraftingTable, false) => "Network Crafting Table",
         (NodeType::ExpansionWorkbench, true) => "网络拓展工作台",
         (NodeType::ExpansionWorkbench, false) => "Expansion Workbench",
         (NodeType::QuantumWorkbench, true) => "网络量子工作台",
@@ -439,6 +445,17 @@ pub fn render_storage_upgrade_table_gui(
     inv: &dyn PlayerInventoryAccess,
 ) -> GuiView {
     let base_title = workbench_title_for_node(NodeType::StorageUnitUpgradeTable, session.zh);
+    render_workbench_gui_with_title(session, base_title, recipes, inv)
+}
+
+/// Renders a 6-row (54-slot) vanilla chest GUI titled for a specific placed workbench `NodeType`.
+pub fn render_workbench_gui_for_node(
+    session: &WorkbenchSession,
+    node_type: NodeType,
+    recipes: &RecipeRegistry,
+    inv: &dyn PlayerInventoryAccess,
+) -> GuiView {
+    let base_title = workbench_title_for_node(node_type, session.zh);
     render_workbench_gui_with_title(session, base_title, recipes, inv)
 }
 

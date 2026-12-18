@@ -30,6 +30,7 @@ help_reload = "§e/networks reload §7- Hot-reload NetworksExpansion config (OP)
 usage = "Usage: /networks <help|guide|craft|status|give|list|inspect|storage|clearcache|debug|reload>"
 guide_opened = "Opened the NetworksExpansion guide book."
 craft_opened = "Opened the NetworksExpansion Enhanced Crafting Table."
+craft_use_table = "§eCraft a §6Network Crafting Table §ein a vanilla crafting table using 4 planks + 5 emeralds, then place and right-click it to open the Enhanced Crafting Table."
 status_summary = "NetworksExpansion status | Networks={networks} Nodes={nodes} OpenGUIs={sessions} Debug={debug}"
 give_success = "Gave {amount}x {item_id} to {player}."
 give_usage = "Usage: /networks give <item_id> [amount] [player]"
@@ -139,6 +140,7 @@ frame_paste_applied = "§a[Item Frame Paste Stick] §fPasted template {item} ont
 item_mover_loaded = "§a[Item Mover] §fExtracted {amount}x {item}."
 item_mover_deposited = "§a[Item Mover] §fDeposited {amount}x {item}."
 item_mover_empty = "§e[Item Mover] §fItem Mover is currently empty."
+item_mover_full = "§c[Item Mover] §fItem Mover is already holding items. Shift+Right-Click a storage block to deposit them first."
 info_tool_report = "§b[Info Tool] §f{item_id} @ {coord} | Access={access} Filter={filter} Match={match_opt} Range={distance}"
 status_viewer_report = "§b[Status Viewer] §f{coord} status: {status}"
 chain_brush_added = "§a[Chain Brush] §fAdded chain target {coord} ({count} total)."
@@ -176,6 +178,7 @@ no_network_connected = "This block is not connected to any network."
 no_template_set = "No template item is set."
 empty_channel = "Channel name cannot be empty."
 tool_not_bound = "This tool is not bound to a target yet."
+disabled = "The NetworksExpansion module is currently disabled in the configuration."
 
 [networks.workbench]
 enhanced = "§6Enhanced Crafting Table"

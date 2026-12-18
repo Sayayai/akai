@@ -201,6 +201,7 @@ pub enum GuiKind {
     },
     CellBrowser {
         cell_uuid: String,
+        drive_coord: Option<BlockCoord>,
         page: usize,
         filter: Option<String>,
     },
@@ -1832,14 +1833,24 @@ pub fn render_quantum_storage(snapshot: &QuantumStorageSnapshot) -> GuiView {
         ]);
     if let Some(s) = &snapshot.stored {
         center = center.with_item_key(s.key.clone());
+    } else {
+        center = center.with_tag(SlotTag::QuantumDeposit);
     }
     view.set_slot(13, center);
 
     // Quick deposit (11) & quick withdraw (15)
+    let deposit_lore = if snapshot.stored.is_some() {
+        vec!["§7左键存入 1 组 | Shift+左键存入全部匹配".to_string()]
+    } else {
+        vec![
+            "§7左键存入 1 组 | Shift+左键存入全部匹配".to_string(),
+            "§a空存储时点击将自动绑定并存入背包首个物品".to_string(),
+        ]
+    };
     view.set_slot(
         11,
         GuiSlotItem::icon("minecraft:lime_concrete", "§a快捷存入")
-            .with_lore(vec!["§7左键存入 1 组 | Shift+左键存入全部匹配".to_string()])
+            .with_lore(deposit_lore)
             .with_tag(SlotTag::QuantumDeposit),
     );
     view.set_slot(
@@ -1958,8 +1969,9 @@ pub fn render_cell_drive(snapshot: &CellDriveSnapshot) -> GuiView {
     };
     let mut view = GuiView::new(title, 3);
 
-    // Up to 10 drive bays in slots 10..17 and 1..3 (clean centered row 1: slots 10..17 => 8 bays)
-    for (idx, slot_pos) in (10..17).enumerate() {
+    // All 10 drive bays in a 3-row chest (slots 10..=16 + 1..=3, avoiding slot 4 channel & slot 22 power)
+    const BAY_SLOTS: [usize; 10] = [10, 11, 12, 13, 14, 15, 16, 1, 2, 3];
+    for (idx, &slot_pos) in BAY_SLOTS.iter().enumerate() {
         match snapshot.cells.get(idx).and_then(|c| c.as_ref()) {
             Some(cell) => {
                 view.set_slot(
@@ -2520,6 +2532,11 @@ pub enum GuiAction {
     OpenCellBrowser {
         cell_uuid: String,
     },
+    CellWithdraw {
+        cell_uuid: String,
+        key: ItemKey,
+        amount: i64,
+    },
     CycleCargoFacing {
         coord: BlockCoord,
     },
@@ -2577,6 +2594,7 @@ pub struct GuiSession {
     pub player_uuid: u128,
     pub kind: GuiKind,
     pub last_view: Option<GuiView>,
+    pub window: Option<i32>,
 }
 
 /// Tracks open NetworksExpansion virtual chest sessions and pending chat-input prompts per player.
@@ -2599,8 +2617,27 @@ impl GuiSessionManager {
                 player_uuid,
                 kind,
                 last_view: None,
+                window: None,
             },
         );
+    }
+
+    pub fn set_session_window(&mut self, player_uuid: u128, window: i32) {
+        if let Some(session) = self.sessions.get_mut(&player_uuid) {
+            session.window = Some(window);
+        }
+    }
+
+    pub fn session_window(&self, player_uuid: u128) -> Option<i32> {
+        self.sessions.get(&player_uuid).and_then(|s| s.window)
+    }
+
+    pub fn close_session_if_window(&mut self, player_uuid: u128, window: i32) -> Option<GuiSession> {
+        if self.sessions.get(&player_uuid).and_then(|s| s.window) == Some(window) {
+            self.sessions.remove(&player_uuid)
+        } else {
+            None
+        }
     }
 
     pub fn set_rendered_view(&mut self, player_uuid: u128, view: GuiView) {
@@ -2760,6 +2797,13 @@ impl GuiSessionManager {
                         *viewing_recipe_for = None;
                         return GuiAction::RefreshView;
                     }
+                    GuiKind::CellBrowser { drive_coord, .. } => {
+                        if let Some(coord) = *drive_coord {
+                            session.kind = GuiKind::CellDrive { coord };
+                            return GuiAction::RefreshView;
+                        }
+                        return GuiAction::CloseMenu;
+                    }
                     _ => return GuiAction::CloseMenu,
                 }
             }
@@ -2797,6 +2841,19 @@ impl GuiSessionManager {
                             key,
                             amount,
                             match_option: MatchOption::Exact,
+                        }
+                    }
+                    GuiKind::CellBrowser { cell_uuid, .. } => {
+                        let amount = match click {
+                            ClickType::ShiftLeft => i64::from(key.max_stack_size()),
+                            ClickType::Right => 16,
+                            ClickType::ShiftRight => i64::from(key.max_stack_size()) * 4,
+                            _ => 1,
+                        };
+                        GuiAction::CellWithdraw {
+                            cell_uuid: cell_uuid.clone(),
+                            key,
+                            amount,
                         }
                     }
                     _ => GuiAction::NoOp,
@@ -2949,8 +3006,13 @@ impl GuiSessionManager {
                 cell_uuid: Some(uuid),
                 ..
             } => {
+                let drive_coord = match &session.kind {
+                    GuiKind::CellDrive { coord } | GuiKind::EnderDrive { coord } => Some(*coord),
+                    _ => None,
+                };
                 session.kind = GuiKind::CellBrowser {
                     cell_uuid: uuid.clone(),
+                    drive_coord,
                     page: 0,
                     filter: None,
                 };

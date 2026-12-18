@@ -126,13 +126,18 @@ pub fn aggregate_grid_inputs(grid: &[Option<ItemKey>; 9]) -> Vec<(ItemKey, i64)>
         .collect()
 }
 
+#[inline]
+fn crafting_slot_matches(a: &ItemKey, b: &ItemKey) -> bool {
+    a.matches(b, MatchOption::CustomIdOrMaterial)
+}
+
 fn grids_match_exact(recipe: &[Option<ItemKey>; 9], grid: &[Option<ItemKey>; 9]) -> bool {
     recipe
         .iter()
         .zip(grid.iter())
         .all(|(r, g)| match (r, g) {
             (None, None) => true,
-            (Some(a), Some(b)) => a.matches(b, MatchOption::Exact),
+            (Some(a), Some(b)) => crafting_slot_matches(a, b),
             _ => false,
         })
 }
@@ -176,29 +181,33 @@ fn grids_match_shaped_normalized(recipe: &[Option<ItemKey>; 9], grid: &[Option<I
         .zip(norm_g.iter())
         .all(|(r, g)| match (r, g) {
             (None, None) => true,
-            (Some(a), Some(b)) => a.matches(b, MatchOption::Exact),
+            (Some(a), Some(b)) => crafting_slot_matches(a, b),
             _ => false,
         })
 }
 
 fn grids_match_shapeless(recipe: &[Option<ItemKey>; 9], grid: &[Option<ItemKey>; 9]) -> bool {
-    let mut recipe_counts: HashMap<&ItemKey, usize> = HashMap::new();
-    let mut recipe_total = 0usize;
-    for item in recipe.iter().flatten() {
-        *recipe_counts.entry(item).or_insert(0) += 1;
-        recipe_total += 1;
+    let recipe_items: Vec<&ItemKey> = recipe.iter().flatten().collect();
+    let grid_items: Vec<&ItemKey> = grid.iter().flatten().collect();
+    if recipe_items.is_empty() || recipe_items.len() != grid_items.len() {
+        return false;
     }
 
-    let mut grid_total = 0usize;
-    for item in grid.iter().flatten() {
-        grid_total += 1;
-        match recipe_counts.get_mut(item) {
-            Some(c) if *c > 0 => *c -= 1,
-            _ => return false,
+    let mut used = [false; 9];
+    for g in &grid_items {
+        let mut found = false;
+        for (idx, r) in recipe_items.iter().enumerate() {
+            if !used[idx] && crafting_slot_matches(r, g) {
+                used[idx] = true;
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return false;
         }
     }
-
-    recipe_total == grid_total && recipe_total > 0
+    true
 }
 
 // ============================================================================
@@ -307,7 +316,7 @@ impl RecipeRegistry {
                 return false;
             }
             match target_output {
-                Some(target) => r.output.key.matches(target, MatchOption::Exact),
+                Some(target) => crafting_slot_matches(&r.output.key, target),
                 None => true,
             }
         })
@@ -317,7 +326,7 @@ impl RecipeRegistry {
     pub fn find_by_output(&self, output: &ItemKey) -> Vec<&CraftingRecipe> {
         self.recipes
             .iter()
-            .filter(|r| r.output.key.matches(output, MatchOption::Exact))
+            .filter(|r| crafting_slot_matches(&r.output.key, output))
             .collect()
     }
 

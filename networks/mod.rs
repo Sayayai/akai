@@ -20,9 +20,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use mod_api::{
-    BreakBlockEvent, CommandSource, Flow, InteractionResult, MenuClickedEvent, MenuClosedEvent,
-    MenuReplace, PlayerRef, RightClickBlockEvent, RightClickItemEvent, ServerChatEvent, ServerHost,
-    SoundSource, Text,
+    BreakBlockEvent, CommandSource, DataPackFilesEvent, Flow, Hand, InteractionResult,
+    MenuClickedEvent, MenuClosedEvent, MenuReplace, PlayerRef, RightClickBlockEvent,
+    RightClickItemEvent, ServerChatEvent, ServerHost, SoundSource, Text,
 };
 
 use crate::config::AkaiConfig;
@@ -35,20 +35,21 @@ use gui::{ClickType, GuiKind, GuiSessionManager, GuiView};
 use items::{all_items, find_item, vanilla_block_for_item};
 use persistence::NetworksDatabase;
 use storage::{
-    CellDriveState, DrawerState, EnderDriveState, QuantumStorageState, StorageUnitType,
-    StorageRegistry,
+    CellDriveState, DrawerState, EnderDriveState, NetworkCellState, QuantumStorageState,
+    SimpleStorageChestState, StorageRegistry, StorageUnitType,
 };
 use tick_engine::VirtualWorldInventories;
 use tools::{ToolData, ToolInteractionContext, ToolKind};
 use topology::NetworkGraph;
-use types::{BlockCoord, CraftType, NetworkMachineData, NodeType};
+use types::{BlockCoord, CraftType, Facing, NetworkMachineData, NodeType};
 use workbench_gui::{
     WorkbenchClickOutcome, WorkbenchSession, build_full_recipe_registry,
     handle_workbench_click, render_storage_upgrade_table_gui, render_workbench_gui,
+    render_workbench_gui_for_node,
 };
 use world_bridge::{
     HorizonPlayerInventory, build_horizon_item, clear_world_block, consume_player_items,
-    decrement_held_item, deposit_all_from_player, extract_custom_item_id, get_world_block_id,
+    decrement_held_item, deposit_all_from_player, extract_custom_item_id,
     give_player_item_key, gui_slot_to_horizon_stack, place_world_block, player_dim_id,
 };
 
@@ -238,6 +239,61 @@ impl NetworksModule {
         rt.tool_data.remove(&player_uuid);
     }
 
+    pub fn on_data_pack_files(
+        &self,
+        event: &mut DataPackFilesEvent<'_>,
+        cfg: &NetworksConfig,
+    ) {
+        if !cfg.enabled {
+            return;
+        }
+        let recipe = serde_json::json!({
+            "type": "minecraft:crafting_shaped",
+            "category": "misc",
+            "pattern": [
+                "EPE",
+                "PEP",
+                "EPE"
+            ],
+            "key": {
+                "E": "minecraft:emerald",
+                "P": "#minecraft:planks"
+            },
+            "result": {
+                "id": "minecraft:crafting_table",
+                "count": 1,
+                "components": {
+                    "minecraft:custom_data": {
+                        "akai_network_item": "NTW_CRAFTING_TABLE"
+                    },
+                    "minecraft:custom_name": {
+                        "text": "网络工作台 / Network Crafting Table",
+                        "color": "gold",
+                        "italic": false
+                    },
+                    "minecraft:lore": [
+                        {
+                            "text": "放置后右键打开增强型网络工作台",
+                            "color": "gray",
+                            "italic": false
+                        },
+                        {
+                            "text": "Place & right-click to craft NetworksExpansion items",
+                            "color": "gray",
+                            "italic": false
+                        }
+                    ],
+                    "minecraft:enchantment_glint_override": true
+                }
+            }
+        });
+        if let Ok(bytes) = serde_json::to_vec(&recipe) {
+            event
+                .files
+                .push(("recipe/akai:network_crafting_table".to_string(), bytes));
+        }
+    }
+
     pub fn on_tick_end(&self, host: &mut dyn ServerHost, cfg: &NetworksConfig) {
         if !cfg.enabled {
             return;
@@ -261,8 +317,18 @@ impl NetworksModule {
                     | NodeType::Transfer
                     | NodeType::TransferPusher
                     | NodeType::TransferGrabber
+                    | NodeType::Import
+                    | NodeType::AdvancedImport
+                    | NodeType::Export
+                    | NodeType::AdvancedExport
+                    | NodeType::ChainGrabber
+                    | NodeType::ChainPusher
+                    | NodeType::ChainTransceiver
+                    | NodeType::Offsetter
+                    | NodeType::DueMachine
             ) {
                 candidate_coords.push(coord.offset(m.facing, 1));
+                candidate_coords.push(coord.offset(m.facing.opposite(), 1));
             } else if matches!(
                 m.node_type,
                 NodeType::LineTransfer
@@ -271,7 +337,12 @@ impl NetworksModule {
                     | NodeType::LineTransferVanillaPusher
                     | NodeType::LineTransferVanillaGrabber
             ) {
-                let dist = m.max_distance.clamp(1, 32);
+                let raw_dist = if m.max_distance <= 0 {
+                    8
+                } else {
+                    m.max_distance
+                };
+                let dist = raw_dist.clamp(1, 32);
                 for step in 1..=dist {
                     candidate_coords.push(coord.offset(m.facing, step));
                 }
@@ -518,98 +589,121 @@ impl NetworksModule {
             }
         }
 
-        // 3. Survival entry point: Sneak + RightClick vanilla crafting_table -> EnhancedCraftingTable GUI
-        if sneaking
-            && held_custom_id.is_none()
-            && get_world_block_id(host, &clicked).as_deref() == Some("minecraft:crafting_table")
-        {
-            self.open_workbench_gui(host, player, Some(clicked), CraftType::EnhancedCraftingTable);
-            event.cancelled = true;
-            *event.cancellation_result = InteractionResult::SuccessServer;
-            return Flow::Cancel;
-        }
-
-        // 4. Place NetworksExpansion block item into the real Minecraft world
+        // 3. Place NetworksExpansion block item into the real Minecraft world
+        //    (and prevent non-placeable custom materials from being placed as vanilla blocks)
         if let Some(ref cid) = held_custom_id
             && let Some(def) = find_item(cid)
-            && let Some(node_type) = def.node_type
         {
-            let face = event.click.hit.face;
-            let place_pos = BlockCoord::new(
-                dim,
-                event.click.pos[0] + face[0],
-                event.click.pos[1] + face[1],
-                event.click.pos[2] + face[2],
-            );
-
-            if let Some(vanilla_block) = vanilla_block_for_item(def) {
-                let _ = place_world_block(host, &place_pos, vanilla_block);
+            if def.node_type.is_none() && !def.is_tool {
+                event.cancelled = true;
+                *event.cancellation_result = InteractionResult::Fail;
+                return Flow::Cancel;
             }
-            let _ = decrement_held_item(host, player, true);
+            if let Some(node_type) = def.node_type {
+                let face = event.click.hit.face;
+                let place_pos = BlockCoord::new(
+                    dim,
+                    event.click.pos[0] + face[0],
+                    event.click.pos[1] + face[1],
+                    event.click.pos[2] + face[2],
+                );
 
-            let mut machine = NetworkMachineData::new(place_pos.clone(), def.id, node_type);
-            machine.owner_uuid = Some(crate::util::crypto::format_uuid(player_uuid));
-            machine.max_distance = def.max_distance.max(1);
-            machine.power_capacity = def.power_capacity;
-            machine.power_rate = def.power_rate;
+                {
+                    let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                    if rt.graph.get_machine(&place_pos).is_some() {
+                        event.cancelled = true;
+                        *event.cancellation_result = InteractionResult::Fail;
+                        return Flow::Cancel;
+                    }
+                }
 
-            {
-                let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-                rt.graph.place_machine(machine.clone());
-                match node_type {
-                    NodeType::QuantumStorage => {
-                        let supports_custom = def.id.contains("ADVANCED");
-                        let state = QuantumStorageState::new(def.capacity.max(64), supports_custom);
-                        rt.storage.quantum_storages.insert(place_pos.clone(), state);
+                if let Some(vanilla_block) = vanilla_block_for_item(def) {
+                    if !place_world_block(host, &place_pos, vanilla_block) {
+                        event.cancelled = true;
+                        *event.cancellation_result = InteractionResult::Fail;
+                        return Flow::Cancel;
                     }
-                    NodeType::NetworksDrawer | NodeType::SimpleStorageChest => {
-                        let drawer = DrawerState::from_tier(1)
-                            .unwrap_or_else(|| DrawerState::new(StorageUnitType::Mini));
-                        rt.storage.drawers.insert(place_pos.clone(), drawer);
-                    }
-                    NodeType::CellDrive => {
-                        let owner = crate::util::crypto::format_uuid(player_uuid);
-                        rt.storage
-                            .cell_drives
-                            .insert(place_pos.clone(), CellDriveState::new(Some(owner)));
-                    }
-                    NodeType::EnderDrive => {
-                        let owner = crate::util::crypto::format_uuid(player_uuid);
-                        rt.storage.ender_drives.insert(
-                            place_pos.clone(),
-                            EnderDriveState::new(Some("default".to_string()), Some(owner)),
-                        );
-                    }
-                    _ => {}
                 }
-                if let Some(db) = rt.db.clone() {
-                    let _ = tick_engine::flush_runtime_to_db(&db, &rt.graph, &rt.storage);
+
+                let is_main_hand = matches!(event.click.hand, Hand::Main);
+                let _ = decrement_held_item(host, player, is_main_hand);
+
+                let mut machine = NetworkMachineData::new(place_pos.clone(), def.id, node_type);
+                machine.facing = face_delta_to_facing(face);
+                machine.owner_uuid = Some(crate::util::crypto::format_uuid(player_uuid));
+                machine.max_distance = def.max_distance.max(1);
+                machine.power_capacity = def.power_capacity;
+                machine.power_rate = def.power_rate;
+
+                {
+                    let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                    rt.graph.place_machine(machine.clone());
+                    match node_type {
+                        NodeType::QuantumStorage => {
+                            let supports_custom = def.id.contains("ADVANCED");
+                            let state =
+                                QuantumStorageState::new(def.capacity.max(64), supports_custom);
+                            rt.storage.quantum_storages.insert(place_pos.clone(), state);
+                        }
+                        NodeType::NetworksDrawer => {
+                            let drawer = DrawerState::from_tier(def.tier.max(1))
+                                .unwrap_or_else(|| DrawerState::new(StorageUnitType::Mini));
+                            rt.storage.drawers.insert(place_pos.clone(), drawer);
+                        }
+                        NodeType::SimpleStorageChest => {
+                            rt.storage
+                                .simple_chests
+                                .insert(place_pos.clone(), SimpleStorageChestState::default());
+                        }
+                        NodeType::Cell => {
+                            rt.storage
+                                .network_cells
+                                .insert(place_pos.clone(), NetworkCellState::default());
+                        }
+                        NodeType::CellDrive => {
+                            let owner = crate::util::crypto::format_uuid(player_uuid);
+                            rt.storage
+                                .cell_drives
+                                .insert(place_pos.clone(), CellDriveState::new(Some(owner)));
+                        }
+                        NodeType::EnderDrive => {
+                            let owner = crate::util::crypto::format_uuid(player_uuid);
+                            rt.storage.ender_drives.insert(
+                                place_pos.clone(),
+                                EnderDriveState::new(Some("default".to_string()), Some(owner)),
+                            );
+                        }
+                        _ => {}
+                    }
+                    if let Some(db) = rt.db.clone() {
+                        let _ = tick_engine::flush_runtime_to_db(&db, &rt.graph, &rt.storage);
+                    }
                 }
+
+                let zh = i18n::is_player_zh(player_uuid);
+                let name = if zh { def.name_zh } else { def.name_en };
+                let msg = i18n::fmt_for_player(
+                    player_uuid,
+                    "networks.placed",
+                    &[
+                        ("name", name),
+                        ("x", &place_pos.x.to_string()),
+                        ("y", &place_pos.y.to_string()),
+                        ("z", &place_pos.z.to_string()),
+                    ],
+                );
+                let _ = player.tell(host, text::success("[Networks] ", &msg));
+                let _ = player.play_sound(
+                    host,
+                    "minecraft:block.stone.place",
+                    SoundSource::Blocks,
+                    0.8,
+                    1.0,
+                );
+                event.cancelled = true;
+                *event.cancellation_result = InteractionResult::SuccessServer;
+                return Flow::Cancel;
             }
-
-            let zh = i18n::is_player_zh(player_uuid);
-            let name = if zh { def.name_zh } else { def.name_en };
-            let msg = i18n::fmt_for_player(
-                player_uuid,
-                "networks.placed",
-                &[
-                    ("name", name),
-                    ("x", &place_pos.x.to_string()),
-                    ("y", &place_pos.y.to_string()),
-                    ("z", &place_pos.z.to_string()),
-                ],
-            );
-            let _ = player.tell(host, text::success("[Networks] ", &msg));
-            let _ = player.play_sound(
-                host,
-                "minecraft:block.stone.place",
-                SoundSource::Blocks,
-                0.8,
-                1.0,
-            );
-            event.cancelled = true;
-            *event.cancellation_result = InteractionResult::SuccessServer;
-            return Flow::Cancel;
         }
 
         Flow::Continue
@@ -624,26 +718,60 @@ impl NetworksModule {
         if !cfg.enabled {
             return Flow::Continue;
         }
-        let _ = host;
-        let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-        let matched_coord = rt
-            .graph
-            .machines
-            .keys()
-            .find(|c| c.x == event.pos[0] && c.y == event.pos[1] && c.z == event.pos[2])
-            .cloned();
-        if let Some(coord) = matched_coord {
-            let m = rt.graph.remove_machine(&coord);
-            if m.is_some() {
-                rt.storage.quantum_storages.remove(&coord);
-                rt.storage.drawers.remove(&coord);
-                rt.storage.cell_drives.remove(&coord);
-                rt.storage.ender_drives.remove(&coord);
-                if let Some(db) = &rt.db {
-                    let _ = db.delete_block(&coord);
-                    let _ = db.delete_quantum(&coord);
+        let acting_player = host.players().acting_player();
+        let world_dim = acting_player.map(|p| player_dim_id(host, p));
+
+        let removed = {
+            let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            let matched_coord = rt
+                .graph
+                .machines
+                .keys()
+                .find(|c| {
+                    c.x == event.pos[0]
+                        && c.y == event.pos[1]
+                        && c.z == event.pos[2]
+                        && world_dim.as_ref().is_none_or(|d| c.dim == *d)
+                })
+                .cloned();
+            if let Some(coord) = matched_coord {
+                let m = rt.graph.remove_machine(&coord);
+                if m.is_some() {
+                    rt.storage.quantum_storages.remove(&coord);
+                    rt.storage.drawers.remove(&coord);
+                    rt.storage.cell_drives.remove(&coord);
+                    rt.storage.ender_drives.remove(&coord);
+                    rt.storage.network_cells.remove(&coord);
+                    rt.storage.simple_chests.remove(&coord);
+                    if let Some(db) = &rt.db {
+                        let _ = db.delete_block(&coord);
+                        let _ = db.delete_quantum(&coord);
+                        let _ = db.delete_drawer_at(&coord);
+                        let _ = db.delete_drive(&coord);
+                        let _ = db.delete_wireless_link(&coord);
+                        let _ = db.delete_chain_bindings(&coord);
+                    }
+                }
+                m.map(|machine| (coord, machine))
+            } else {
+                None
+            }
+        };
+
+        if let Some((coord, machine)) = removed {
+            if let Some(player) = acting_player
+                && !player.is_creative(host).unwrap_or(false)
+            {
+                let zh = i18n::is_player_zh(player.uuid());
+                if let Some(def) = find_item(&machine.item_id)
+                    && let Some(stack) = build_horizon_item(host, def, 1, zh)
+                {
+                    let _ = player.give_stack(host, stack);
                 }
             }
+            let _ = clear_world_block(host, &coord);
+            event.cancelled = true;
+            return Flow::Cancel;
         }
         Flow::Continue
     }
@@ -660,6 +788,9 @@ impl NetworksModule {
         let player_uuid = event.uuid;
         if !self.has_open_session(player_uuid) {
             return false;
+        }
+        if event.slot < 0 {
+            return true;
         }
         let Some(player) = host.player(player_uuid) else {
             return true;
@@ -679,6 +810,9 @@ impl NetworksModule {
             rt.workbench_sessions.get(&player_uuid).cloned()
         };
         if let Some(mut session) = active_wb {
+            if session.window != Some(event.window) {
+                return true;
+            }
             let recipes = {
                 let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
                 rt.recipes.clone()
@@ -689,14 +823,13 @@ impl NetworksModule {
             };
             match outcome {
                 WorkbenchClickOutcome::Close => {
-                    let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-                    rt.workbench_sessions.remove(&player_uuid);
-                }
-                WorkbenchClickOutcome::Crafted { output, times } => {
                     {
                         let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-                        rt.workbench_sessions.insert(player_uuid, session.clone());
+                        rt.workbench_sessions.remove(&player_uuid);
                     }
+                    host.close_menu(player_uuid);
+                }
+                WorkbenchClickOutcome::Crafted { output, .. } => {
                     let msg = i18n::fmt_for_player(
                         player_uuid,
                         "networks.workbench.crafted",
@@ -709,7 +842,7 @@ impl NetworksModule {
                                     .as_deref()
                                     .unwrap_or(&output.key.item_id),
                             ),
-                            ("amount", &(output.amount * i64::from(times)).to_string()),
+                            ("amount", &output.amount.to_string()),
                         ],
                     );
                     let _ = player.tell(host, text::success("[Networks] ", &msg));
@@ -733,10 +866,6 @@ impl NetworksModule {
                     let _ = player.tell(host, text::warn("[Networks] ", &msg));
                 }
                 WorkbenchClickOutcome::Redraw => {
-                    {
-                        let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-                        rt.workbench_sessions.insert(player_uuid, session.clone());
-                    }
                     self.render_and_open_workbench(host, player, session);
                 }
                 WorkbenchClickOutcome::NoOp => {}
@@ -745,6 +874,13 @@ impl NetworksModule {
         }
 
         // 2. Standard 13 machine GUIs via gui_runtime
+        let expected_window = {
+            let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.gui_mgr.session_window(player_uuid)
+        };
+        if expected_window != Some(event.window) {
+            return true;
+        }
         let is_op = crate::permissions::is_op(host, player, 2);
         let zh = i18n::is_player_zh(player_uuid);
         let batch = {
@@ -862,8 +998,11 @@ impl NetworksModule {
             let _ = player.tell(host, text::info("[Networks] ", &rendered));
         }
         if batch.close_menu {
-            let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-            rt.gui_mgr.close_session(player_uuid);
+            {
+                let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                rt.gui_mgr.close_session(player_uuid);
+            }
+            host.close_menu(player_uuid);
         } else if let Some(next_kind) = batch.reopen_kind {
             self.render_and_open_kind(host, player, next_kind, cfg);
         }
@@ -873,8 +1012,20 @@ impl NetworksModule {
 
     pub fn on_menu_closed(&self, event: &MenuClosedEvent) -> bool {
         let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-        let a = rt.gui_mgr.close_session(event.uuid).is_some();
-        let b = rt.workbench_sessions.remove(&event.uuid).is_some();
+        let a = rt
+            .gui_mgr
+            .close_session_if_window(event.uuid, event.window)
+            .is_some();
+        let b = if rt
+            .workbench_sessions
+            .get(&event.uuid)
+            .and_then(|s| s.window)
+            == Some(event.window)
+        {
+            rt.workbench_sessions.remove(&event.uuid).is_some()
+        } else {
+            false
+        };
         a || b
     }
 
@@ -922,7 +1073,17 @@ impl NetworksModule {
         let parsed = match commands::parse_command_tokens(&token_refs) {
             Ok(cmd) => cmd,
             Err(err) => {
-                let msg = text::error(&cfg.general.message_prefix, format!("{err:?}"));
+                let args: Vec<(&str, &str)> = err
+                    .args
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_str()))
+                    .collect();
+                let rendered = if let Some(uuid) = sender_uuid {
+                    i18n::fmt_for_player(uuid, err.i18n_key, &args)
+                } else {
+                    i18n::fmt(err.i18n_key, &args)
+                };
+                let msg = text::error(&cfg.general.message_prefix, &rendered);
                 send_feedback(host, source, msg);
                 return;
             }
@@ -1000,11 +1161,18 @@ impl NetworksModule {
                 .iter()
                 .map(|(k, v)| (k.as_str(), v.as_str()))
                 .collect();
-            let rendered = if let Some(uuid) = sender_uuid {
+            let mut rendered = if let Some(uuid) = sender_uuid {
                 i18n::fmt_for_player(uuid, msg.i18n_key, &args)
             } else {
                 i18n::fmt(msg.i18n_key, &args)
             };
+            if msg.i18n_key == "networks.cmd.craft_hint" && rendered == msg.i18n_key {
+                rendered = if zh {
+                    "请先在原版工作台使用 4个木板 + 5个绿宝石（四角与中心放绿宝石，四边放木板）合成【网络工作台】，放置后右键打开。".to_string()
+                } else {
+                    "Craft a Network Crafting Table on a vanilla crafting table using 4 Planks + 5 Emeralds (Emeralds in corners & center, Planks on edges), then place and right-click it.".to_string()
+                };
+            }
             let line = if msg.i18n_key.contains(".error.") {
                 text::error(&cfg.general.message_prefix, &rendered)
             } else {
@@ -1020,11 +1188,7 @@ impl NetworksModule {
                         self.render_and_open_kind(host, *player, gui, &cfg.networks);
                     }
                 }
-                CommandAction::OpenWorkbench { craft_type, .. } => {
-                    if let CommandSource::Player { player, .. } = source {
-                        self.open_workbench_gui(host, *player, None, craft_type);
-                    }
-                }
+                CommandAction::OpenWorkbench { .. } => {}
                 CommandAction::GiveItem {
                     item_id, amount, ..
                 } => {
@@ -1075,6 +1239,15 @@ impl NetworksModule {
         cfg: &NetworksConfig,
     ) {
         match machine.node_type {
+            NodeType::NetworkCraftingTable => {
+                self.open_workbench_gui(
+                    host,
+                    player,
+                    Some(machine.coord.clone()),
+                    CraftType::EnhancedCraftingTable,
+                );
+                return;
+            }
             NodeType::ExpansionWorkbench => {
                 self.open_workbench_gui(
                     host,
@@ -1098,7 +1271,7 @@ impl NetworksModule {
                     host,
                     player,
                     Some(machine.coord.clone()),
-                    CraftType::QuantumWorkbench,
+                    CraftType::ExpansionWorkbench,
                 );
                 return;
             }
@@ -1106,7 +1279,11 @@ impl NetworksModule {
         }
 
         let kind_opt = {
-            let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            let controllers = rt.graph.controllers();
+            for ctrl in controllers {
+                let _ = rt.graph.get_or_discover_root(&ctrl);
+            }
             gui_runtime::gui_kind_for_machine(&rt.graph, machine)
         };
         if let Some(kind) = kind_opt {
@@ -1126,7 +1303,6 @@ impl NetworksModule {
         {
             let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
             rt.gui_mgr.close_session(player.uuid());
-            rt.workbench_sessions.insert(player.uuid(), session.clone());
         }
         self.render_and_open_workbench(host, player, session);
     }
@@ -1135,23 +1311,30 @@ impl NetworksModule {
         &self,
         host: &mut dyn ServerHost,
         player: PlayerRef,
-        session: WorkbenchSession,
+        mut session: WorkbenchSession,
     ) {
-        let (recipes, is_upgrade_table) = {
+        let (recipes, placed_node_type) = {
             let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-            let is_upg = session
+            let node_type = session
                 .coord
                 .as_ref()
                 .and_then(|c| rt.graph.get_machine(c))
-                .is_some_and(|m| m.node_type == NodeType::StorageUnitUpgradeTable);
-            (rt.recipes.clone(), is_upg)
+                .map(|m| m.node_type);
+            (rt.recipes.clone(), node_type)
         };
         let view = {
             let inv = HorizonPlayerInventory::new(host, player);
-            if is_upgrade_table {
-                render_storage_upgrade_table_gui(&session, &recipes, &inv)
-            } else {
-                render_workbench_gui(&session, &recipes, &inv)
+            match placed_node_type {
+                Some(NodeType::StorageUnitUpgradeTable) => {
+                    render_storage_upgrade_table_gui(&session, &recipes, &inv)
+                }
+                Some(NodeType::NetworkCraftingTable) => render_workbench_gui_for_node(
+                    &session,
+                    NodeType::NetworkCraftingTable,
+                    &recipes,
+                    &inv,
+                ),
+                _ => render_workbench_gui(&session, &recipes, &inv),
             }
         };
         let stacks: Vec<Option<mod_api::ItemStack>> = view
@@ -1159,9 +1342,37 @@ impl NetworksModule {
             .iter()
             .map(|slot| slot.as_ref().and_then(|s| gui_slot_to_horizon_stack(host, s)))
             .collect();
-        let title = Text::literal(&view.title);
+        let title_str = view.title.clone();
+
+        if let Some(cur_wid) = session.window
+            && session.last_title == title_str
+        {
+            match host.menu_set_items(player.uuid(), cur_wid, stacks.clone()) {
+                Ok(()) => {
+                    let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                    rt.workbench_sessions.insert(player.uuid(), session);
+                    return;
+                }
+                Err(e) => {
+                    log::debug!(
+                        "[Networks] workbench menu_set_items failed, falling back to open_menu: {e:?}"
+                    );
+                }
+            }
+        }
+
+        let title = Text::literal(&title_str);
         match host.open_menu(player.uuid(), view.rows, title, stacks, MenuReplace::CloseFirst) {
-            Ok(Some(wid)) => log::info!("[Networks] opened workbench menu window={wid} rows={}", view.rows),
+            Ok(Some(wid)) => {
+                log::info!(
+                    "[Networks] opened workbench menu window={wid} rows={}",
+                    view.rows
+                );
+                session.window = Some(wid);
+                session.last_title = title_str;
+                let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                rt.workbench_sessions.insert(player.uuid(), session);
+            }
             Ok(None) => log::warn!("[Networks] workbench open_menu cancelled by another mod"),
             Err(e) => log::warn!("[Networks] workbench open_menu failed: {e:?}"),
         }
@@ -1209,6 +1420,7 @@ impl NetworksModule {
                 log::info!("[Networks] opened gui menu window={wid} rows={}", view.rows);
                 let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
                 rt.gui_mgr.open_session(uuid, kind);
+                rt.gui_mgr.set_session_window(uuid, wid);
                 rt.gui_mgr.set_rendered_view(uuid, view);
             }
             Ok(None) => log::warn!("[Networks] gui open_menu cancelled by another mod"),
@@ -1278,6 +1490,18 @@ impl NetworksModule {
         if let Some(gui) = outcome.open_gui {
             self.render_and_open_kind(host, player, gui, cfg);
         }
+    }
+}
+
+fn face_delta_to_facing(face: [i32; 3]) -> Facing {
+    match face {
+        [0, 0, -1] => Facing::North,
+        [0, 0, 1] => Facing::South,
+        [1, 0, 0] => Facing::East,
+        [-1, 0, 0] => Facing::West,
+        [0, 1, 0] => Facing::Up,
+        [0, -1, 0] => Facing::Down,
+        _ => Facing::North,
     }
 }
 
