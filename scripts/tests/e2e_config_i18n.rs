@@ -121,7 +121,6 @@ fn independent_module_toggles_control_commands_and_status() {
     qs_only.info.enabled = false;
     qs_only.servux.enabled = false;
     qs_only.syncmatica.enabled = false;
-    qs_only.networks.enabled = false;
 
     let mut cmds = Vec::new();
     let mut ev = RegisterNodeCommandsEvent { commands: &mut cmds };

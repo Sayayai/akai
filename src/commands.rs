@@ -9,12 +9,11 @@ use mod_api::{
 
 use crate::config::{AkaiConfig, ConfigManager};
 use crate::db::{Database, PositionCache};
-use crate::modules::networks::NetworksModule;
 use crate::modules::syncmatica::SyncmaticaModule;
 use crate::modules::teleport::TeleportModule;
 use crate::permissions::{
     self, ADMIN, BACK_DEATH, BACK_USE, HOME_DELETE, HOME_LIST, HOME_SET, HOME_TP, RELOAD,
-    RTP_USE, NETWORKS_ADMIN, NETWORKS_USE, SYNCMATICA_DELETE_ANY, TPACANCEL_USE, TPACCEPT_USE, TPAHERE_USE, TPA_USE,
+    RTP_USE, SYNCMATICA_DELETE_ANY, TPACANCEL_USE, TPACCEPT_USE, TPAHERE_USE, TPA_USE,
     TPDENY_USE, TPTOGGLE_USE, WARP_DELETE_ANY, WARP_DELETE_OWN, WARP_EDIT_ANY, WARP_EDIT_OWN,
     WARP_LIST, WARP_SET, WARP_TP,
 };
@@ -238,15 +237,6 @@ pub fn register_node_commands(event: &mut RegisterNodeCommandsEvent<'_>, cfg: &A
         ]);
     }
 
-    if cfg.networks.enabled {
-        event.commands.extend([
-            Command::new("networks [args:text]").with_node(&NETWORKS_USE),
-            Command::new("ntw [args:text]").with_node(&NETWORKS_USE),
-            Command::new("netex [args:text]").with_node(&NETWORKS_USE),
-            Command::op("akai networks [args:text]", 2).with_node(&NETWORKS_ADMIN),
-        ]);
-    }
-
     if !cfg.teleport_common.enabled {
         return;
     }
@@ -314,39 +304,12 @@ pub fn run_mod_command(
     cache: &PositionCache,
     teleport: &TeleportModule,
     syncmatica: &SyncmaticaModule,
-    networks: &NetworksModule,
     event: &mut RunModCommandEvent<'_>,
 ) -> Flow {
     let Some(root_raw) = event.command.literals.first() else {
         return Flow::Continue;
     };
     let root = root_raw.trim_start_matches('/').to_ascii_lowercase();
-
-    if matches!(root.as_str(), "networks" | "ntw" | "netex") {
-        let cfg = config_mgr.map(|c| c.snapshot()).unwrap_or_default();
-        let mut tokens: Vec<String> = event.command.literals.iter().skip(1).cloned().collect();
-        for arg in &event.command.arguments {
-            if let CommandArgumentValue::String(s) = &arg.value {
-                tokens.extend(s.split_whitespace().map(|w| w.to_string()));
-            }
-        }
-        networks.handle_command(host, event.source, &tokens, &cfg);
-        event.cancelled = true;
-        return Flow::Cancel;
-    }
-
-    if root == "akai" && event.command.literals.get(1).is_some_and(|s| s.eq_ignore_ascii_case("networks")) {
-        let cfg = config_mgr.map(|c| c.snapshot()).unwrap_or_default();
-        let mut tokens: Vec<String> = event.command.literals.iter().skip(2).cloned().collect();
-        for arg in &event.command.arguments {
-            if let CommandArgumentValue::String(s) = &arg.value {
-                tokens.extend(s.split_whitespace().map(|w| w.to_string()));
-            }
-        }
-        networks.handle_command(host, event.source, &tokens, &cfg);
-        event.cancelled = true;
-        return Flow::Cancel;
-    }
 
     if root == "akai" {
         let cfg = config_mgr.map(|c| c.snapshot()).unwrap_or_default();
@@ -459,15 +422,6 @@ pub fn run_mod_command(
             &cfg,
             &mut fb,
         );
-        if event
-            .command
-            .literals
-            .get(1)
-            .is_some_and(|s| s.eq_ignore_ascii_case("reload"))
-            && let Some(mgr) = config_mgr
-        {
-            networks.on_config_reloaded(&mgr.snapshot().networks);
-        }
         event.cancelled = true;
         return Flow::Cancel;
     }
@@ -564,7 +518,6 @@ pub fn execute_akai_subcommand(
                     ("info", on_off(cfg.info.enabled)),
                     ("servux", on_off(cfg.servux.enabled)),
                     ("syncmatica", on_off(cfg.syncmatica.enabled)),
-                    ("networks", on_off(cfg.networks.enabled)),
                     ("schema", &schema),
                     ("warps", &warp_count),
                     ("placements", &sync_count),

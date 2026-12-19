@@ -43,26 +43,6 @@ path = "scripts/tests/e2e_servux.rs"
 name = "e2e_syncmatica"
 path = "scripts/tests/e2e_syncmatica.rs"
 
-[[test]]
-name = "e2e_networks_core"
-path = "scripts/tests/e2e_networks_core.rs"
-
-[[test]]
-name = "e2e_networks_machines"
-path = "scripts/tests/e2e_networks_machines.rs"
-
-[[test]]
-name = "e2e_networks_survival"
-path = "scripts/tests/e2e_networks_survival.rs"
-
-[[test]]
-name = "e2e_networks_runtime"
-path = "scripts/tests/e2e_networks_runtime.rs"
-
-[[test]]
-name = "e2e_networks_perf"
-path = "scripts/tests/e2e_networks_perf.rs"
-
 [dependencies]
 horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -74,15 +54,3 @@ log = "0.4"
 
 [dev-dependencies]
 horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api", features = ["testing"] }
-
-[[test]]
-name = "e2e_exhaustive_core_storage"
-path = "scripts/tests/e2e_exhaustive_core_storage.rs"
-
-[[test]]
-name = "e2e_exhaustive_cargo_crafting"
-path = "scripts/tests/e2e_exhaustive_cargo_crafting.rs"
-
-[[test]]
-name = "e2e_exhaustive_gui_tools_regression"
-path = "scripts/tests/e2e_exhaustive_gui_tools_regression.rs"

@@ -10,5 +10,3 @@ pub mod servux;
 pub mod syncmatica;
 #[path = "../../teleport/mod.rs"]
 pub mod teleport;
-#[path = "../../networks/mod.rs"]
-pub mod networks;
