@@ -3,13 +3,13 @@ set -euo pipefail
 
 # Package a self-contained, ready-to-run Horizon 26.3 + Akai native server tarball.
 # Usage:
-#   ./scripts/package-release-server.sh <version-tag> <arch: amd64|arm64> <horizon-server-dir> <server-sdk-dir> <out-tar-gz>
+#   ./scripts/package-release-server.sh <version-tag> <arch: amd64|arm64> <horizon-server-dir> <server-sdk-dir> <out-tar-gz> [out-so-xz]
 #
 # The resulting archive contains NO Mojang/Minecraft jars or game assets.
 # Server admins simply import their prepared 26.3 resources and run ./start.sh.
 
 if [[ $# -lt 5 ]]; then
-  echo "Usage: $0 <version-tag> <amd64|arm64> <horizon-server-dir> <server-sdk-dir> <out-tar-gz>" >&2
+  echo "Usage: $0 <version-tag> <amd64|arm64> <horizon-server-dir> <server-sdk-dir> <out-tar-gz> [out-so-xz]" >&2
   exit 2
 fi
 
@@ -18,6 +18,7 @@ ARCH="$2"
 HORIZON_SRV_DIR="$3"
 SERVER_SDK_DIR="$4"
 OUT_TAR="$5"
+OUT_SO_XZ="${6:-}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUNDLE_NAME="akai-server-${TAG}-linux-${ARCH}"
@@ -142,3 +143,27 @@ sed -i "s/__TAG__/${TAG}/g; s/__ARCH__/${ARCH}/g" "${BUNDLE_DIR}/README-SERVER.t
 mkdir -p "$(dirname "${OUT_TAR}")"
 tar -czf "${OUT_TAR}" -C "${WORK_DIR}" "${BUNDLE_NAME}"
 echo "[pkg] Created ${OUT_TAR} ($(du -h "${OUT_TAR}" | cut -f1))"
+
+if [[ -n "${OUT_SO_XZ}" ]]; then
+  if [[ ! -f "${BUNDLE_DIR}/libakai.so" ]]; then
+    echo "[pkg] ERROR: expected ${BUNDLE_DIR}/libakai.so not found" >&2
+    exit 1
+  fi
+  RAW_SO="${WORK_DIR}/libakai.so"
+  cp -a "${BUNDLE_DIR}/libakai.so" "${RAW_SO}"
+  RAW_SIZE="$(du -h "${RAW_SO}" | cut -f1)"
+
+  if command -v strip >/dev/null 2>&1; then
+    strip --strip-unneeded "${RAW_SO}"
+  fi
+  STRIPPED_SIZE="$(du -h "${RAW_SO}" | cut -f1)"
+
+  mkdir -p "$(dirname "${OUT_SO_XZ}")"
+  xz -9e -T0 -c "${RAW_SO}" > "${OUT_SO_XZ}"
+  XZ_SIZE="$(du -h "${OUT_SO_XZ}" | cut -f1)"
+
+  SO_BASENAME="$(basename "${OUT_SO_XZ}")"
+  (cd "$(dirname "${OUT_SO_XZ}")" && sha256sum "${SO_BASENAME}" > "${SO_BASENAME}.sha256")
+  echo "[pkg] Created ${OUT_SO_XZ} (raw=${RAW_SIZE}, stripped=${STRIPPED_SIZE}, xz-9e=${XZ_SIZE})"
+  echo "[pkg] Created ${OUT_SO_XZ}.sha256: $(cat "${OUT_SO_XZ}.sha256")"
+fi
