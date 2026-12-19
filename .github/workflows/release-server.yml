@@ -82,7 +82,7 @@ jobs:
           tar -xJf /tmp/horizon-server-sdk/api.tar.xz -C /tmp/horizon-server-sdk
           rm -f /tmp/horizon-server-sdk/*.tar.xz
 
-      - name: 编译并打包 akai-server-${{ steps.meta.outputs.tag }}-linux-${{ matrix.arch }}.tar.gz
+      - name: 编译并打包全量服务端与极限压缩裸 .so (${{ matrix.arch }})
         run: |
           mkdir -p dist
           bash scripts/package-release-server.sh \
@@ -90,14 +90,18 @@ jobs:
             "${{ matrix.arch }}" \
             "/tmp/horizon-srv/${{ matrix.server_dir }}" \
             "/tmp/horizon-server-sdk" \
-            "dist/akai-server-${{ steps.meta.outputs.tag }}-linux-${{ matrix.arch }}.tar.gz"
+            "dist/akai-server-${{ steps.meta.outputs.tag }}-linux-${{ matrix.arch }}.tar.gz" \
+            "dist/libakai-${{ steps.meta.outputs.tag }}-linux-${{ matrix.arch }}.so.xz"
           ls -lh dist/
 
-      - name: 上传服务端构建产物
+      - name: 上传构建产物（全量服务端 + 压缩裸 .so + SHA256）
         uses: actions/upload-artifact@v7
         with:
           name: akai-server-${{ matrix.arch }}
-          path: dist/akai-server-*.tar.gz
+          path: |
+            dist/akai-server-*.tar.gz
+            dist/libakai-*.so.xz
+            dist/libakai-*.so.xz.sha256
 
   publish-release:
     name: 发布 GitHub Release
@@ -120,7 +124,7 @@ jobs:
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
-      - name: 下载 amd64 与 arm64 服务端构建产物
+      - name: 下载 amd64 与 arm64 构建产物
         uses: actions/download-artifact@v8
         with:
           path: dist-in
@@ -128,9 +132,9 @@ jobs:
       - name: 汇总发布产物并生成 SHA256SUMS.txt
         run: |
           mkdir -p release-assets
-          cp dist-in/akai-server-amd64/*.tar.gz release-assets/
-          cp dist-in/akai-server-arm64/*.tar.gz release-assets/
-          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          cp dist-in/akai-server-amd64/* release-assets/
+          cp dist-in/akai-server-arm64/* release-assets/
+          (cd release-assets && sha256sum akai-server-*.tar.gz libakai-*.so.xz > SHA256SUMS.txt)
           ls -lh release-assets/
           cat release-assets/SHA256SUMS.txt
 
@@ -139,16 +143,31 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
-          NOTES="基于 Horizon 26.3（\`${SDK_TAG}\`）预编译的 **Linux amd64** 与 **Linux arm64** 定制开服整合包，已内置 Akai 纯服务端原生模组（快捷盒子、快捷村民含内置头颅与客户端语言本地化交易预览、传送套件、Tab 状态信息显示、Servux 协议、Syncmatica 共享投影）及数据导入工具 \`horizon-prepare\`。
+          NOTES="基于 Horizon 26.3（\`${SDK_TAG}\`）预编译的 **Linux amd64** 与 **Linux arm64** 发布产物，提供**两类下载**：
 
-          ### 快速开服（3 步）
+          ### 产物说明
+          1. **全量定制服务端整合包**（开箱即用）：
+             - \`akai-server-${TAG}-linux-amd64.tar.gz\`
+             - \`akai-server-${TAG}-linux-arm64.tar.gz\`
+          2. **独立纯模组裸 \`.so\`（\`strip --strip-unneeded\` + \`xz -9e\` 极限压缩）**：
+             - \`libakai-${TAG}-linux-amd64.so.xz\`（附校验文件 \`.sha256\`）
+             - \`libakai-${TAG}-linux-arm64.so.xz\`（附校验文件 \`.sha256\`）
+          3. **统一校验清单**：\`SHA256SUMS.txt\`
+
+          ### 纯 \`.so\` 校验与解压
+          \`\`\`bash
+          sha256sum -c libakai-${TAG}-linux-<arch>.so.xz.sha256
+          xz -d libakai-${TAG}-linux-<arch>.so.xz   # 解压得到裸 libakai-${TAG}-linux-<arch>.so
+          \`\`\`
+
+          ### 快速开服（全量包 3 步）
           1. 解压 \`akai-server-${TAG}-linux-<arch>.tar.gz\`
           2. 导入你的 Minecraft 26.3 资源目录：\`./horizon-server --dir . import-resources /path/to/26.3-resources\`（或使用包内自带的 \`./horizon-prepare\` 从正版文件导出到 \`./resources\`）
           3. 运行 \`./start.sh\` 即可直接开服，Akai 自动加载，无需 Rust/客户端模组；玩家消息自动跟随各自客户端语言。
 
           ### 许可证与合规声明
           - **Akai 模组**：采用 MIT License 开源（详见仓库根目录 \`LICENSE\`）。
-          - **Horizon 服务端运行时**：本整合包二次分发了 [Horizon](https://github.com/horizon-rust/horizon) 的服务端与工具二进制（基于 **LGPL-3.0** 协议授权，对应版本 \`${SDK_TAG}\`），整合包内已完整附带 \`LICENSE\` 与 \`THIRD_PARTY_NOTICES.md\`；不含任何 Mojang / Minecraft 游戏文件。
+          - **Horizon 服务端运行时**：全量整合包二次分发了 [Horizon](https://github.com/horizon-rust/horizon) 的服务端与工具二进制（基于 **LGPL-3.0** 协议授权，对应版本 \`${SDK_TAG}\`），整合包内已完整附带 \`LICENSE\` 与 \`THIRD_PARTY_NOTICES.md\`；不含任何 Mojang / Minecraft 游戏文件。
           - **非官方声明**：NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT."
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
