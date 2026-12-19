@@ -128,16 +128,6 @@ pub static SYNCMATICA_MODIFY_ANY: LazyLock<PermissionNode> =
 pub static SYNCMATICA_BYPASS_QUOTA: LazyLock<PermissionNode> =
     LazyLock::new(|| bool_node("akai.syncmatica.bypass_quota"));
 
-// Module 6: NetworksExpansion
-pub static NETWORKS_USE: LazyLock<PermissionNode> =
-    LazyLock::new(|| bool_node("akai.networks.use"));
-pub static NETWORKS_ADMIN: LazyLock<PermissionNode> =
-    LazyLock::new(|| bool_node("akai.networks.admin"));
-pub static NETWORKS_GIVE: LazyLock<PermissionNode> =
-    LazyLock::new(|| bool_node("akai.networks.give"));
-pub static NETWORKS_DEBUG: LazyLock<PermissionNode> =
-    LazyLock::new(|| bool_node("akai.networks.debug"));
-
 pub fn gather_nodes(nodes: &mut dyn PermissionNodes, cfg: &AkaiConfig) {
     let bypass_default = if cfg.teleport_common.ops_bypass_rules {
         NodeDefault::Level(PermissionLevel::Gamemasters)
@@ -267,10 +257,6 @@ pub fn gather_nodes(nodes: &mut dyn PermissionNodes, cfg: &AkaiConfig) {
             &SYNCMATICA_BYPASS_QUOTA,
             NodeDefault::Level(PermissionLevel::Gamemasters),
         ),
-        (&NETWORKS_USE, NodeDefault::Level(PermissionLevel::All)),
-        (&NETWORKS_ADMIN, NodeDefault::Level(PermissionLevel::Gamemasters)),
-        (&NETWORKS_GIVE, NodeDefault::Level(PermissionLevel::Gamemasters)),
-        (&NETWORKS_DEBUG, NodeDefault::Level(PermissionLevel::Gamemasters)),
     ];
 
     for (node, default) in entries {

@@ -19,7 +19,6 @@ pub struct AkaiConfig {
     pub info: InfoConfig,
     pub servux: ServuxConfig,
     pub syncmatica: SyncmaticaConfig,
-    pub networks: crate::modules::networks::config::NetworksConfig,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -630,7 +629,6 @@ impl AkaiConfig {
         self.servux.sync_radius_padding = self.servux.sync_radius_padding.clamp(-16, 16);
         self.servux.tweaks_stackable_shulkers_max =
             self.servux.tweaks_stackable_shulkers_max.clamp(1, 99);
-        self.networks.sanitized();
         self
     }
 }
@@ -716,7 +714,7 @@ fn section_comment_zh(section: &str) -> Option<&'static str> {
         "[syncmatica]" => Some(
             "# Syncmatica 协议支持：服务端共享投影存储、文件大小与配额限制、修改/删除权限，可独立开关",
         ),
-        other => crate::modules::networks::config::section_comment_zh(other),
+        _ => None,
     }
 }
 
@@ -860,7 +858,7 @@ fn key_comment_zh(section: &str, key: &str) -> Option<&'static str> {
         ("[syncmatica]", "only_owner_or_op_delete") => Some("是否仅允许上传者或 OP 删除共享投影"),
         ("[syncmatica]", "only_owner_or_op_modify") => Some("是否仅允许上传者或 OP 修改共享投影位置/旋转"),
         ("[syncmatica]", "debug_packet_logging") => Some("是否输出 Syncmatica 数据包调试日志"),
-        (s, k) => crate::modules::networks::config::key_comment_zh(s, k),
+        _ => None,
     }
 }
 
