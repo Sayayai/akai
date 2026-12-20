@@ -10,5 +10,5 @@ license = "MIT"
 
 [native]
 game = "26.3"
-horizon = "9fee16fd0c1ce131fb59a4d8feb5091308cee81d"
-mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"
+horizon = "253c61958c3c21d16dde7ac7d0ce7ad6442cb094"
+mixins = "4b21053b491513f3991272cca1898e39889de06c"

@@ -11,11 +11,11 @@ on:
       sdk_tag:
         description: "与 horizon-mod.toml 匹配的 SDK 标签"
         required: false
-        default: "sdk-95beb8fa"
+        default: "sdk-c666da0c"
 
 env:
   SDK_REPO: ${{ inputs.sdk_repo || 'Sayayai/horizonarm' }}
-  SDK_TAG: ${{ inputs.sdk_tag || 'sdk-95beb8fa' }}
+  SDK_TAG: ${{ inputs.sdk_tag || 'sdk-c666da0c' }}
   RUST_PIN: "1.99.1"
   HORIZON_NO_AUDIO: "1"
   HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
