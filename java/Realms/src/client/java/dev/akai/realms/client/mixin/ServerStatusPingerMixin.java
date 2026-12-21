@@ -143,8 +143,11 @@ public abstract class ServerStatusPingerMixin {
                         }
                     }
 
+                    String msColor = pingMs < 100 ? "§a" : (pingMs < 250 ? "§e" : "§c");
                     serverData.motd = Component.literal(motd);
-                    serverData.status = ServerStatusPinger.formatPlayerCount(online, max);
+                    serverData.status = Component.empty()
+                            .append(Component.literal(msColor + pingMs + "ms "))
+                            .append(ServerStatusPinger.formatPlayerCount(online, max));
                     serverData.players = new ServerStatus.Players(max, online, List.of());
                     serverData.version = Component.literal(versionName);
                     serverData.protocol = protocol;

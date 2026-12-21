@@ -26,6 +26,7 @@ import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 public final class RealmTunnelClient implements Closeable {
     private static final int MAX_WINDOW = 64;
@@ -60,10 +61,18 @@ public final class RealmTunnelClient implements Closeable {
     }
 
     public static RealmTunnelClient connect(String rawUri) throws Exception {
-        return connect(RealmUri.parse(rawUri), StunClient.DEFAULT_STUN_SERVERS);
+        return connect(RealmUri.parse(rawUri), StunClient.DEFAULT_STUN_SERVERS, s -> {});
+    }
+
+    public static RealmTunnelClient connect(String rawUri, Consumer<String> progress) throws Exception {
+        return connect(RealmUri.parse(rawUri), StunClient.DEFAULT_STUN_SERVERS, progress);
     }
 
     public static RealmTunnelClient connect(RealmUri uri, List<String> stunServers) throws Exception {
+        return connect(uri, stunServers, s -> {});
+    }
+
+    public static RealmTunnelClient connect(RealmUri uri, List<String> stunServers, Consumer<String> progress) throws Exception {
         String room = uri.room();
         if (room == null || room.length() < 6) {
             throw new IllegalArgumentException("Invalid room name: " + room);
@@ -72,28 +81,34 @@ public final class RealmTunnelClient implements Closeable {
         if (fp == null) {
             throw new IllegalArgumentException("Fingerprint must be 64 hex characters");
         }
+        Consumer<String> cb = progress != null ? progress : s -> {};
 
         DatagramSocket udp = new DatagramSocket(0);
         try {
             udp.setSoTimeout(60);
+            cb.accept("akai_realms.status.stun");
             List<String> localAddrs = StunClient.discoverAddresses(udp, stunServers);
             byte[] nonce = RealmCrypto.randomBytes(16);
             byte[] obfs = RealmCrypto.randomBytes(32);
             String nonceHex = RealmCrypto.hexEncode(nonce);
             String obfsHex = RealmCrypto.hexEncode(obfs);
 
+            cb.accept("akai_realms.status.rendezvous");
             List<String> serverAddrStrings = RealmRendezvousClient.connect(uri, room, localAddrs, nonceHex, obfsHex);
             List<InetSocketAddress> targets = parseSocketAddrs(serverAddrStrings);
             if (targets.isEmpty()) {
                 throw new IllegalStateException("No valid server UDP addresses returned");
             }
 
+            cb.accept("akai_realms.status.punching");
             InetSocketAddress peer = holePunch(udp, targets, nonce, obfs, 8000);
+            cb.accept("akai_realms.status.handshake");
             byte[][] keys = performHandshake(udp, peer, fp, 6000);
 
             ServerSocket localServer = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"));
             RealmTunnelClient client = new RealmTunnelClient(udp, localServer, peer, keys[0], keys[1]);
             client.startThreads();
+            cb.accept("akai_realms.status.joining");
             return client;
         } catch (Exception e) {
             udp.close();

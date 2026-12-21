@@ -7,5 +7,10 @@
   "akai_realms.error.invalid_uri": "链接格式无效，请使用 realm:// 或 realm+http://",
   "akai_realms.error.invalid_room": "链接中缺少有效的房间名（至少 6 个字符）",
   "akai_realms.error.invalid_fp": "链接中缺少有效的指纹参数 fp（64 位十六进制）",
-  "akai_realms.status.connecting": "正在通过 Realm 打洞连接..."
+  "akai_realms.status.connecting": "正在通过 Realm 打洞连接...",
+  "akai_realms.status.stun": "[1/4] 正在探测公网 UDP 地址 (STUN)...",
+  "akai_realms.status.rendezvous": "[2/4] 正在向牵线服务器请求配对...",
+  "akai_realms.status.punching": "[3/4] 正在进行 UDP 双向打洞...",
+  "akai_realms.status.handshake": "[4/4] 正在校验指纹并建立加密隧道...",
+  "akai_realms.status.joining": "打洞成功！正在进入服务器..."
 }

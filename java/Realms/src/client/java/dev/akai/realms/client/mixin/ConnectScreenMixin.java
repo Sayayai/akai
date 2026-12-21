@@ -55,7 +55,10 @@ public abstract class ConnectScreenMixin {
         Thread connectThread = new Thread(() -> {
             try {
                 AkaiRealmsClient.LOGGER.info("[AkaiRealms] connecting via {}", realmAddress);
-                RealmTunnelClient tunnel = RealmTunnelClient.connect(realmAddress);
+                RealmTunnelClient tunnel = RealmTunnelClient.connect(
+                        realmAddress,
+                        key -> minecraft.execute(() -> connectingScreen.updateStatus(Component.translatable(key)))
+                );
                 if (cancelled.get()) {
                     tunnel.close();
                     return;
