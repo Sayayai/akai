@@ -4,6 +4,7 @@ import dev.akai.realms.client.AddRealmScreen;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.multiplayer.JoinMultiplayerScreen;
+import net.minecraft.client.gui.screens.multiplayer.ServerSelectionList;
 import net.minecraft.client.multiplayer.ServerList;
 import net.minecraft.network.chat.Component;
 import org.spongepowered.asm.mixin.Mixin;
@@ -18,7 +19,7 @@ public abstract class JoinMultiplayerScreenMixin extends Screen {
     private ServerList servers;
 
     @Shadow
-    protected abstract void refreshServerList();
+    protected ServerSelectionList serverSelectionList;
 
     protected JoinMultiplayerScreenMixin(Component title) {
         super(title);
@@ -36,7 +37,9 @@ public abstract class JoinMultiplayerScreenMixin extends Screen {
                                 this.minecraft.setScreenAndShow(new AddRealmScreen(this, data -> {
                                     this.servers.add(data, false);
                                     this.servers.save();
-                                    this.refreshServerList();
+                                    if (this.serverSelectionList != null) {
+                                        this.serverSelectionList.updateOnlineServers(this.servers);
+                                    }
                                 }));
                             }
                         })

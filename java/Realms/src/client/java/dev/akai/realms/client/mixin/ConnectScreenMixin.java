@@ -67,8 +67,8 @@ public abstract class ConnectScreenMixin {
                         "127.0.0.1:" + localPort,
                         ServerData.Type.OTHER
                 );
-                if (serverData != null) {
-                    proxied.copyNameIconFrom(serverData);
+                if (serverData != null && serverData.getIconBytes() != null) {
+                    proxied.setIconBytes(serverData.getIconBytes());
                 }
                 minecraft.execute(() -> {
                     if (!cancelled.get()) {
