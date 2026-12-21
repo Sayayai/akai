@@ -75,7 +75,6 @@ impl LitematicsProvider {
         match pkt_type {
             C2S_METADATA_REQUEST => {
                 let _ = decode_vanilla_net_nbt(&mut reader)?;
-                // Do not reset failure counts on repeated metadata handshakes.
                 self.registered
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())

@@ -1,6 +1,3 @@
-//! Horizon-decoupled runtime GUI controller bridging all 13 NetworksExpansion GUI screens,
-//! all 22 `GuiAction` variants, and interactive chat input handling against `NetworkGraph`,
-//! `StorageRegistry`, `RecipeRegistry`, `GuiSessionManager`, and `NetworksConfig`.
 
 use std::collections::HashSet;
 
@@ -30,9 +27,6 @@ use super::types::{
     NodeType, SortOrder, StoredItemStack, TransferDirection,
 };
 
-/// Batch of side effects produced by executing a [`GuiAction`] against the decoupled runtime.
-/// The host/Horizon adapter applies inventory transfers, menu re-opens/closes, chat prompts,
-/// and SQLite persistence for dirty coordinates/cells.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiEffectBatch {
     pub give_items: Vec<(ItemKey, i64)>,
@@ -49,7 +43,6 @@ pub struct GuiEffectBatch {
     pub dirty_cells: Vec<String>,
 }
 
-/// Stateless Horizon-decoupled runtime GUI controller facade.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GuiRuntimeBridge;
 
@@ -96,8 +89,6 @@ impl GuiRuntimeBridge {
     }
 }
 
-/// Maps every interactive [`NodeType`] to its corresponding [`GuiKind`].
-/// Returns `None` for workbenches handled by `workbench_gui`.
 pub fn gui_kind_for_machine(
     graph: &NetworkGraph,
     machine: &NetworkMachineData,
@@ -202,7 +193,6 @@ pub fn gui_kind_for_machine(
     }
 }
 
-/// Renders all 13 [`GuiKind`] variants using live snapshots from `graph`, `storage`, and `recipes`.
 pub fn render_gui_kind(
     kind: &GuiKind,
     graph: &mut NetworkGraph,
@@ -572,8 +562,6 @@ pub fn render_gui_kind(
     }
 }
 
-/// Executes any of the 22 [`GuiAction`] variants against `graph`, `storage`, `recipes`, and `gui_mgr`,
-/// returning a [`GuiEffectBatch`] describing item transfers, UI updates, and dirty persistence records.
 pub fn apply_gui_action(
     player_uuid: u128,
     action: GuiAction,
@@ -924,9 +912,6 @@ pub fn apply_gui_action(
     batch
 }
 
-/// Intercepts player chat when a [`PendingChatInput`] prompt is active in `gui_mgr`.
-/// Applies filter updates, Quantum Storage custom limits, or EnderDrive channel rebindings,
-/// returning `(gui_to_reopen, feedback_i18n_key, dirty_coords)`.
 pub fn handle_player_chat_input(
     player_uuid: u128,
     raw_text: &str,
@@ -992,9 +977,6 @@ pub fn handle_player_chat_input(
     }
 }
 
-/// Picks the first non-empty, deposit-able item from `inventory_items` and binds/deposits
-/// up to `max_amount` into an empty (or matching) `QuantumStorageState` at `coord`.
-/// Returns `Some((key, accepted))` if an item was deposited.
 pub fn deposit_first_inventory_item_to_quantum(
     coord: BlockCoord,
     max_amount: i64,
@@ -1032,8 +1014,6 @@ pub fn deposit_first_inventory_item_to_quantum(
     }
 }
 
-/// Collects all connected storage coordinates and their [`AccessMode`] for a discovered [`NetworkRoot`],
-/// including directly adjacent storage blocks and respecting each machine's `access_mode`.
 pub fn collect_storage_access(
     graph: &NetworkGraph,
     root: &NetworkRoot,
@@ -1041,7 +1021,6 @@ pub fn collect_storage_access(
     super::tick_engine::collect_storage_access(graph, root)
 }
 
-/// Builds a full localized [`GuideCatalog`] from the static `items` registry.
 pub fn build_guide_catalog(zh: bool) -> GuideCatalog {
     let categories_meta: &[(ItemCategory, &str, &str)] = &[
         (ItemCategory::Materials, "materials", "minecraft:amethyst_shard"),
@@ -1113,10 +1092,6 @@ pub fn build_guide_catalog(zh: bool) -> GuideCatalog {
         GuideCatalog { categories }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Internal Helpers
-// ---------------------------------------------------------------------------
 
 fn collect_storage_access_for_controller(
     graph: &mut NetworkGraph,
@@ -1317,10 +1292,6 @@ impl<'a> CraftingNetworkAccess for RuntimeCraftingAccess<'a> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Unit Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1333,23 +1304,18 @@ mod tests {
         BlockCoord::new("minecraft:overworld", x, y, z)
     }
 
-    /// Sets up a connected network with controller, power node, monitor + quantum storage,
-    /// drawer, cell drive + cell, ender drive + channel, cargo pusher, auto crafter,
-    /// blueprint encoder, assembly drive, and flow viewer.
     fn build_fixture() -> (NetworkGraph, StorageRegistry, RecipeRegistry, NetworksConfig) {
         let mut graph = NetworkGraph::new();
         let mut storage = StorageRegistry::new();
         let recipes = RecipeRegistry::with_vanilla_defaults();
         let cfg = NetworksConfig::default();
 
-        // Controller at (0, 64, 0)
         graph.place_machine(NetworkMachineData::new(
             coord(0, 64, 0),
             "NTW_CONTROLLER",
             NodeType::Controller,
         ));
 
-        // PowerNode at (1, 64, 0)
         let mut power = NetworkMachineData::new(
             coord(1, 64, 0),
             "NTW_POWER_NODE_1",
@@ -1359,7 +1325,6 @@ mod tests {
         power.power_capacity = 100_000;
         graph.place_machine(power);
 
-        // StorageMonitor at (0, 64, 1) facing South -> QuantumStorage at (0, 64, 2)
         let mut mon = NetworkMachineData::new(
             coord(0, 64, 1),
             "NTW_MONITOR",
@@ -1377,7 +1342,6 @@ mod tests {
         qs.deposit(&ItemKey::vanilla("minecraft:oak_log"), 64, MatchOption::Exact, false);
         storage.quantum_storages.insert(coord(0, 64, 2), qs);
 
-        // Drawer at (2, 64, 0)
         graph.place_machine(NetworkMachineData::new(
             coord(2, 64, 0),
             "NTW_EXPANSION_DRAWER_2",
@@ -1387,7 +1351,6 @@ mod tests {
         drawer.deposit(&ItemKey::vanilla("minecraft:diamond"), 128, MatchOption::Exact);
         storage.drawers.insert(coord(2, 64, 0), drawer);
 
-        // CellDrive at (-1, 64, 0) with cell "cell-alpha"
         graph.place_machine(NetworkMachineData::new(
             coord(-1, 64, 0),
             "NTW_EXPANSION_CELL_DRIVE",
@@ -1401,7 +1364,6 @@ mod tests {
         drive.insert_cell("cell-alpha");
         storage.cell_drives.insert(coord(-1, 64, 0), drive);
 
-        // EnderDrive at (0, 64, -1) bound to channel "alpha"
         graph.place_machine(NetworkMachineData::new(
             coord(0, 64, -1),
             "NTW_EXPANSION_ENDER_DRIVE",
@@ -1415,21 +1377,18 @@ mod tests {
             EnderDriveState::new(Some("alpha".to_string()), None),
         );
 
-        // Cargo Pusher at (0, 65, 0)
         graph.place_machine(NetworkMachineData::new(
             coord(0, 65, 0),
             "NTW_PUSHER",
             NodeType::Pusher,
         ));
 
-        // AutoCrafter at (1, 65, 0)
         graph.place_machine(NetworkMachineData::new(
             coord(1, 65, 0),
             "NTW_AUTO_CRAFTER",
             NodeType::Crafter,
         ));
 
-        // BlueprintEncoder at (-1, 65, 0) with oak_log -> oak_planks recipe in template_items
         let mut enc = NetworkMachineData::new(
             coord(-1, 65, 0),
             "NTW_BLUEPRINT_ENCODER",
@@ -1438,7 +1397,6 @@ mod tests {
         enc.template_items = vec![Some(ItemKey::vanilla("minecraft:oak_log"))];
         graph.place_machine(enc);
 
-        // AssemblyDrive at (0, 66, 0)
         let mut asm_machine = NetworkMachineData::new(
             coord(0, 66, 0),
             "NTW_EXPANSION_ASSEMBLY_DRIVE",
@@ -1469,7 +1427,6 @@ mod tests {
         });
         graph.place_machine(asm_machine);
 
-        // FlowViewer at (0, 63, 0)
         graph.place_machine(NetworkMachineData::new(
             coord(0, 63, 0),
             "NTW_EXPANSION_FLOW_VIEWER",
@@ -1482,7 +1439,6 @@ mod tests {
             1000,
         );
 
-        // Discover topology so reverse controller index is populated
         let _ = graph.get_or_discover_root(&coord(0, 64, 0));
 
         (graph, storage, recipes, cfg)
@@ -1580,7 +1536,6 @@ mod tests {
             })
         );
 
-        // Workbenches return None (delegated to workbench_gui)
         for nt in [
             NodeType::ExpansionWorkbench,
             NodeType::QuantumWorkbench,
@@ -1590,7 +1545,6 @@ mod tests {
             assert_eq!(gui_kind_for_machine(&graph, &wb), None);
         }
 
-        // Other nodes open ExpansionGuide focused on their recipe
         let bridge = NetworkMachineData::new(coord(5, 64, 5), "NTW_BRIDGE", NodeType::Bridge);
         assert_eq!(
             gui_kind_for_machine(&graph, &bridge),
@@ -1717,7 +1671,6 @@ mod tests {
             assert_eq!(view.slot_count(), usize::from(*expected_rows) * 9);
         }
 
-        // Verify live data populated into CraftingGrid output (slot 26 = oak_planks)
         let craft_view = render_gui_kind(
             &all_kinds[1].0,
             &mut graph,
@@ -1732,7 +1685,6 @@ mod tests {
             "minecraft:oak_planks"
         );
 
-        // Verify live data populated into BlueprintEncoder output (slot 25 = oak_planks)
         let enc_view = render_gui_kind(
             &all_kinds[9].0,
             &mut graph,
@@ -1747,7 +1699,6 @@ mod tests {
             "minecraft:oak_planks"
         );
 
-        // Verify live data populated into AssemblyDrive (slot 0 = oak_planks recipe)
         let asm_view = render_gui_kind(
             &all_kinds[10].0,
             &mut graph,
@@ -1770,7 +1721,6 @@ mod tests {
         let player = 0x1234_5678u128;
         let ctrl = coord(0, 64, 0);
 
-        // 1. WithdrawItem from network (oak_log from quantum storage)
         gui_mgr.open_session(
             player,
             GuiKind::NetworkGrid {
@@ -1800,7 +1750,6 @@ mod tests {
         assert!(eff.dirty_quantums.contains(&coord(0, 64, 2)));
         assert_eq!(storage.quantum_storages[&coord(0, 64, 2)].amount, 54);
 
-        // 2. CraftItem (2x oak_log -> 8x oak_planks)
         let mut slots: [Option<ItemKey>; 9] = Default::default();
         slots[0] = Some(ItemKey::vanilla("minecraft:oak_log"));
         let craft_eff = apply_gui_action(
@@ -1822,7 +1771,6 @@ mod tests {
         );
         assert_eq!(storage.quantum_storages[&coord(0, 64, 2)].amount, 52);
 
-        // 3. QuantumStorage toggles & withdraw
         let qlock = apply_gui_action(
             player,
             GuiAction::ToggleQuantumLock {
@@ -1866,7 +1814,6 @@ mod tests {
         assert_eq!(qw.give_items, vec![(ItemKey::vanilla("minecraft:oak_log"), 12)]);
         assert_eq!(storage.quantum_storages[&coord(0, 64, 2)].amount, 40);
 
-        // 4. Drawer toggles & withdraw
         let _ = apply_gui_action(
             player,
             GuiAction::ToggleDrawerLock {
@@ -1899,7 +1846,6 @@ mod tests {
             100
         );
 
-        // 5. Cargo cycles
         let cargo_coord = coord(0, 65, 0);
         let _ = apply_gui_action(
             player,
@@ -1962,7 +1908,6 @@ mod tests {
             TransferDirection::Push
         );
 
-        // 6. EncodeBlueprint
         let enc_eff = apply_gui_action(
             player,
             GuiAction::EncodeBlueprint {
@@ -1981,7 +1926,6 @@ mod tests {
         );
         assert!(enc_eff.dirty_blocks.contains(&coord(-1, 65, 0)));
 
-        // 7. GiveGuideItem respects is_op
         let non_op = apply_gui_action(
             player,
             GuiAction::GiveGuideItem {
@@ -2011,7 +1955,6 @@ mod tests {
         assert_eq!(op_give.give_items.len(), 1);
         assert_eq!(op_give.give_items[0].1, 2);
 
-        // 8. OpenCellBrowser & CloseMenu
         let cb = apply_gui_action(
             player,
             GuiAction::OpenCellBrowser {
@@ -2044,10 +1987,8 @@ mod tests {
         let mut gui_mgr = GuiSessionManager::new();
         let player = 0xDEAD_BEEFu128;
 
-        // No pending input => returns None
         assert!(handle_player_chat_input(player, "hello", &mut graph, &mut storage, &mut gui_mgr).is_none());
 
-        // 1. QuantumStorage custom limit via chat
         let qs_kind = GuiKind::QuantumStorage {
             coord: coord(0, 64, 2),
         };
@@ -2082,7 +2023,6 @@ mod tests {
         assert_eq!(dirty, vec![coord(0, 64, 2)]);
         assert_eq!(storage.quantum_storages[&coord(0, 64, 2)].limit, 50_000);
 
-        // 2. EnderDrive channel name via chat
         let ender_kind = GuiKind::EnderDrive {
             coord: coord(0, 64, -1),
         };

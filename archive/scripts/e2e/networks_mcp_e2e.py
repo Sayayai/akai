@@ -1,43 +1,4 @@
 #!/usr/bin/env python3
-"""
-Akai NetworksExpansion Live E2E Harness — Horizon 26.3 + Akai Native Server +
-Fabric 26.3 + `minecraft-mod-mcp` (`minecraft-mcp-26.3-fabric-v0.4.40.jar`).
-
-Architecture (mirrors `akai_fabric_mcp_e2e.py`):
-  1. Generates the deterministic Void Test Island ("Akai NetworksExpansion Lab")
-     and optional companion SQLite seed (`data.db` / `networks.db`) via
-     `build_networks_test_map.py`.
-  2. Compiles (or reuses) native `libakai.so` + `horizon-engine` server bundle
-     via `akai_live_e2e.build_native_server_engine` and launches `horizon-server`
-     on an isolated localhost port.
-  3. Bootstraps Fabric 26.3 + Fabric API + `minecraft-mod-mcp` (`zh_cn` client)
-     and connects to the local Horizon server.
-  4. Drives live gameplay verification via `minecraft-mod-mcp` HTTP API
-     (`/api/status`, `/api/cmd`, `/api/screenshot`, container/menu interaction):
-       - `/akai status` shows NetworksExpansion=ON
-       - `/networks guide` opens the vanilla 54-slot Expansion Guide GUI
-       - `/networks craft` opens the 54-slot `EnhancedCraftingTable` workbench GUI,
-         supports recipe auto-fill + Craft x1, and Shift+RightClick on a vanilla
-         `minecraft:crafting_table` in Zone 7 (`survival_crafting_arena`)
-       - `/networks give` for NTW_CONTROLLER, NTW_BRIDGE, NTW_QUANTUM_STORAGE_1,
-         NTW_GRID_NEW_STYLE, NTW_CRAFTING_GRID_NEW_STYLE, NTW_EXPANSION_DRAWER_1,
-         NTW_PROBE, NTW_REMOTE_4, NTW_LINE_TRANSFER
-       - Places/inspects network, verifies `/networks status`, `/networks inspect`,
-         `/networks list`, `/networks storage`, `/akai reload`
-       - Verifies SQLite persistence of placed blocks & quantum/drawer/cell data
-         across a full `horizon-server` restart!
-  5. Supports `--self-test` mode (offline deterministic verification runnable
-     without Mojang JARs) AND full live `--headless-xvfb` mode.
-
-Usage:
-  python3 scripts/e2e/networks_mcp_e2e.py --self-test
-  python3 scripts/e2e/networks_mcp_e2e.py \\
-      --bin-dir /tmp/horizon-bin/horizon-linux-x86_64 \\
-      --server-sdk /tmp/horizon-server-sdk \\
-      --resources-dir /tmp/akai-resources-26.3 \\
-      --java /tmp/jdk25/bin/java \\
-      --headless-xvfb
-"""
 
 from __future__ import annotations
 
@@ -64,10 +25,10 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-import akai_fabric_mcp_e2e  # noqa: E402
-import akai_live_e2e  # noqa: E402
-import build_networks_test_map  # noqa: E402
-from akai_fabric_mcp_e2e import (  # noqa: E402
+import akai_fabric_mcp_e2e
+import akai_live_e2e
+import build_networks_test_map
+from akai_fabric_mcp_e2e import (
     CheckResult,
     LiveHorizonServer,
     McpModClient,
@@ -76,7 +37,6 @@ from akai_fabric_mcp_e2e import (  # noqa: E402
     pick_free_port,
 )
 
-# Minimal Fabric 26.3 mod set required for NetworksExpansion MCP live E2E
 NETWORKS_FABRIC_26_3_MODS: dict[str, tuple[str, str]] = {
     "fabric-api": akai_fabric_mcp_e2e.FABRIC_26_3_MODS["fabric-api"],
     "minecraft-mod-mcp": akai_fabric_mcp_e2e.FABRIC_26_3_MODS["minecraft-mod-mcp"],
@@ -111,15 +71,8 @@ ZONE7_WORKBENCH_ITEMS: tuple[str, ...] = (
     "NTW_EXPANSION_STORAGE_UNIT_UPGRADE_TABLE",
 )
 
-# Canonical 54-slot workbench GUI click coordinates (guiScale=2, 1280x720)
 WORKBENCH_AUTOFILL_CLICK_XY: tuple[int, int] = (532, 246)
 WORKBENCH_CRAFT_1X_CLICK_XY: tuple[int, int] = (604, 246)
-
-
-# ---------------------------------------------------------------------------
-# Client Staging Helpers (Fabric 26.3 + minecraft-mod-mcp, zh_cn)
-# ---------------------------------------------------------------------------
-
 
 def ensure_networks_fabric_mods(cache_dir: Path) -> list[Path]:
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -134,14 +87,12 @@ def ensure_networks_fabric_mods(cache_dir: Path) -> list[Path]:
         paths.append(dst)
     return paths
 
-
 def prepare_networks_client_profile(
     mc_dir: Path,
     mod_jars: list[Path],
     schematic_path: Path | None = None,
     lang: str = "zh_cn",
 ) -> None:
-    """Stages Fabric 26.3 mods, optional schematic, and zh_cn options.txt."""
     mods_dir = mc_dir / "mods"
     config_dir = mc_dir / "config"
     mods_dir.mkdir(parents=True, exist_ok=True)
@@ -179,18 +130,7 @@ def prepare_networks_client_profile(
         encoding="utf-8",
     )
 
-
-# ---------------------------------------------------------------------------
-# SQLite Persistence Inspection Helper
-# ---------------------------------------------------------------------------
-
-
 def snapshot_networks_sqlite(world_dir: Path) -> dict[str, Any]:
-    """
-    Inspects `world/networks.db` and `world/data.db` for any NetworksExpansion
-    tables (blocks, quantum storage, drawers, cells, wireless, power) and
-    returns a deterministic row-count + sample snapshot for restart comparison.
-    """
     snapshot: dict[str, Any] = {"databases": {}, "total_networks_rows": 0}
     candidates = [world_dir / "networks.db", world_dir / "data.db"]
 
@@ -223,9 +163,7 @@ def snapshot_networks_sqlite(world_dir: Path) -> dict[str, Any]:
             con.close()
     return snapshot
 
-
 def verify_sqlite_snapshots_match(before: dict[str, Any], after: dict[str, Any]) -> tuple[bool, str]:
-    """Compares pre-restart and post-restart SQLite snapshots for persistence."""
     if not before.get("databases") or not after.get("databases"):
         return False, f"missing sqlite db (before={list(before.get('databases', {}))}, after={list(after.get('databases', {}))})"
     if before["total_networks_rows"] <= 0:
@@ -255,16 +193,9 @@ def verify_sqlite_snapshots_match(before: dict[str, Any], after: dict[str, Any])
         f"(dbs={list(after['databases'].keys())})",
     )
 
-
 def has_networks_status_on(text: str) -> bool:
     low = text.lower()
     return any(tok.lower() in low for tok in NETWORKS_STATUS_TOKENS)
-
-
-# ---------------------------------------------------------------------------
-# Full Live E2E Suite
-# ---------------------------------------------------------------------------
-
 
 def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
     work_dir = (
@@ -296,7 +227,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
     def want(case_group: str) -> bool:
         return only_set is None or case_group in only_set
 
-    # 1. Generate Void Test Map ("Akai NetworksExpansion Lab") + companion SQLite seed
     map_dir = work_dir / "networks-test-map"
     manifest = build_networks_test_map.write_networks_test_map_bundle(
         map_dir,
@@ -312,7 +242,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
         f"seeded_dbs={list(manifest['seeded_databases'].keys())})",
     )
 
-    # 2. Build or reuse native libakai.so + horizon-engine server bundle
     engine_dir = Path(args.engine_dir).resolve() if args.engine_dir else (work_dir / "engine")
     if not (engine_dir / "horizon-engine").is_file() or not (engine_dir / "libakai.so").is_file():
         print("[build] Building Akai native server engine...")
@@ -324,7 +253,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
         )
     record("native_engine_ready", (engine_dir / "libakai.so").is_file(), str(engine_dir / "libakai.so"))
 
-    # 3. Boot Horizon 26.3 void server on isolated port
     server_port = pick_free_port(args.server_port)
     srv = LiveHorizonServer(
         horizon_server_bin=Path(args.bin_dir).resolve() / "horizon-server",
@@ -339,7 +267,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
     try:
         srv.init_void_world()
 
-        # Pre-seed companion SQLite databases into server/world/ before first start if enabled
         if not args.no_seed_db:
             srv_world_dir = srv.server_dir / "world"
             srv_world_dir.mkdir(parents=True, exist_ok=True)
@@ -350,7 +277,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
 
         srv.start(timeout_sec=120.0)
 
-        # Verify /akai status shows NetworksExpansion=ON
         status_out = srv.cmd("akai status")
         record(
             "server_akai_status_networks_on",
@@ -358,7 +284,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
             status_out.splitlines()[0] if status_out else "<empty>",
         )
 
-        # Carve the NetworksExpansion Lab island
         map_cmds = build_networks_test_map.build_networks_setup_commands(zones=zone_list)
         cmd_failures: list[str] = []
         for c in map_cmds:
@@ -380,7 +305,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
         )
 
         if args.server_only:
-            # Even in --server-only mode, verify console commands + restart SQLite persistence
             pre_snap = snapshot_networks_sqlite(srv.server_dir / "world")
             srv.stop()
             srv.start(timeout_sec=120.0)
@@ -389,7 +313,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
             record("sqlite_persistence_across_restart", ok_persist, detail_persist)
             return results
 
-        # 4. Prepare Fabric 26.3 + minecraft-mod-mcp (zh_cn) client
         mc_dir = Path(args.mc_dir).resolve()
         mod_jars = ensure_networks_fabric_mods(Path(args.mods_cache).resolve())
         prepare_networks_client_profile(mc_dir, mod_jars, litematic_path, lang="zh_cn")
@@ -421,7 +344,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                 f"port={st.get('port')} loader={st.get('loader')} ver={st.get('version')} pid={mc_pid}",
             )
 
-            # Wait until player spawns in-world
             joined = False
             pinfo: dict[str, Any] = {}
             deadline = time.monotonic() + 120.0
@@ -459,7 +381,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                 else:
                     mcp.execute_command(slash_cmd)
 
-            # Check A: /akai status shows NetworksExpansion=ON in client chat
             if want("status"):
                 send_chat_command("/akai status")
                 time.sleep(1.5)
@@ -475,7 +396,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                     f"networks_on_in_client_log={status_ok}",
                 )
 
-            # Check B: /networks guide opens the vanilla 54-slot Expansion Guide GUI
             if want("guide"):
                 mcp.close_screen()
                 time.sleep(0.3)
@@ -489,7 +409,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                     not widgets.get("error")
                     and ("Container" in guide_text or "Generic" in guide_text or "screen" in guide_text.lower())
                 )
-                # Interact with first category slot in 54-slot guide container (if X11 available)
                 if x11.available:
                     x11.mouse_move_and_click(496, 210, button=1)
                     time.sleep(0.6)
@@ -501,7 +420,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                     f"widgets_preview={guide_text[:180]}",
                 )
 
-            # Check C: /networks give for all 9 canonical NetworksExpansion items
             if want("give"):
                 give_errors: list[str] = []
                 for item_id, count in REQUIRED_GIVE_ITEMS:
@@ -523,7 +441,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                     f"issued {len(REQUIRED_GIVE_ITEMS)} /networks give cmds, errors={len(give_errors)}, inv_len={len(inv_nbt)}",
                 )
 
-            # Check D: Place/inspect network in Zone 2 & verify /networks status, inspect, list, storage, /akai reload
             if want("network_ops"):
                 mcp.enter_control_mode()
                 mcp.close_screen()
@@ -531,7 +448,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                 mcp.set_view_angle(180.0, 35.0)
                 time.sleep(0.8)
 
-                # Place hotbar slot 1 (NTW_CONTROLLER) on Controller pad at (-14, 64, -4)
                 if x11.available:
                     x11.focus_minecraft_window()
                     x11.key("1")
@@ -539,7 +455,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                 place_res = mcp.use_item()
                 time.sleep(0.8)
 
-                # Switch to slot 2 (NTW_BRIDGE) and place adjacent bridge
                 srv.cmd(f"tp {args.player} -13.5 64 -2.5 180 35")
                 mcp.set_view_angle(180.0, 35.0)
                 time.sleep(0.6)
@@ -551,7 +466,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
 
                 mcp.screenshot(screenshots_dir / "networks_power_storage_bay.png", optional=True)
 
-                # Run live verification commands
                 cmd_outputs: dict[str, str] = {}
                 for ne_cmd in (
                     "/networks status",
@@ -576,7 +490,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                     f"place={place_res}, no_panic={no_panic}, cmds={cmd_outputs}",
                 )
 
-            # Check E: Line-Transfer Corridor (Zone 3) & Wireless Towers (Zone 5)
             if want("corridor_wireless"):
                 srv.cmd(f"tp {args.player} 7.5 64 0.5 -90 15")
                 mcp.set_view_angle(-90.0, 15.0)
@@ -593,13 +506,10 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                     "visited 32-block line-transfer corridor & wireless link towers",
                 )
 
-            # Check G: Zone 7 Survival Crafting & Workbench Arena (/networks craft,
-            # Shift+RightClick vanilla crafting table, recipe auto-fill + Craft x1, 3 workbenches)
             if want("survival_craft"):
                 mcp.close_screen()
                 time.sleep(0.3)
 
-                # G1: /networks craft opens 54-slot EnhancedCraftingTable workbench GUI
                 send_chat_command("/networks craft")
                 time.sleep(1.5)
                 craft_widgets = mcp.enumerate_widgets()
@@ -624,7 +534,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                     f"widgets_preview={craft_text[:180]}",
                 )
 
-                # G2: Recipe auto-fill + Craft x1 inside open workbench GUI
                 autofill_ok = False
                 craft_1x_ok = False
                 if craft_gui_opened:
@@ -651,7 +560,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                     f"autofill_ok={autofill_ok}, craft_1x_ok={craft_1x_ok}",
                 )
 
-                # G3: Shift+RightClick vanilla crafting_table at Zone 7 (15, 64, -14)
                 mcp.enter_control_mode()
                 mcp.close_screen()
                 srv.cmd(f"tp {args.player} 15.5 64 -12.5 180 35")
@@ -687,7 +595,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                     f"zone7_table=(15,64,-14), widgets_preview={shift_text[:160]}",
                 )
 
-                # G4: Verify Zone 7 placed workbenches & raw vanilla ingredient chest
                 srv.cmd(f"tp {args.player} 18.5 64 -11.5 180 15")
                 mcp.set_view_angle(180.0, 15.0)
                 time.sleep(0.8)
@@ -708,7 +615,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                     f"zone7_chest_stocked={chest_stocked}, nbt_len={len(chest_nbt)}",
                 )
 
-            # Check F: SQLite persistence across full Horizon server restart
             if want("persistence"):
                 pre_snap = snapshot_networks_sqlite(srv.server_dir / "world")
                 srv.stop()
@@ -749,12 +655,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
         srv.stop()
 
     return results
-
-
-# ---------------------------------------------------------------------------
-# Fast Offline Self-Test (no Mojang JARs or network required)
-# ---------------------------------------------------------------------------
-
 
 def run_self_test() -> None:
     expected_token = "akai-networks-selftest-token"
@@ -868,7 +768,6 @@ def run_self_test() -> None:
     t.start()
 
     try:
-        # 1. Verify unauthorized request is rejected (401)
         bad_client = McpModClient(port=port, token="wrong-token")
         unauthorized_rejected = False
         try:
@@ -877,7 +776,6 @@ def run_self_test() -> None:
             unauthorized_rejected = "HTTP 401" in str(e)
         assert unauthorized_rejected, "expected HTTP 401 for wrong Bearer token"
 
-        # 2. Verify full MCP HTTP round-trip for NetworksExpansion commands & GUI interaction
         client = McpModClient(port=port, token=expected_token)
         st = client.wait_ready(timeout_sec=5.0)
         assert st["loader"] == "fabric" and st["version"] == "26.3"
@@ -894,8 +792,6 @@ def run_self_test() -> None:
         assert client.click(496, 210, button=0)["echo"] == "click"
         assert client.close_screen()["echo"] == "close_screen"
 
-        # 2b. Verify /networks craft (54-slot EnhancedCraftingTable), auto-fill + Craft x1,
-        #     and Shift+RightClick vanilla crafting table
         craft_resp = client.execute_command("/networks craft")
         assert "EnhancedCraftingTable" in craft_resp["output"] and "54 slots" in craft_resp["output"]
         craft_widgets = client.enumerate_widgets()
@@ -943,7 +839,6 @@ def run_self_test() -> None:
             client.screenshot(shot)
             assert shot.is_file() and shot.read_bytes().startswith(b"\x89PNG")
 
-            # 3. Verify Void Test Map generation (7 zones incl. Zone 7) & companion SQLite seed
             map_dir = td_path / "map"
             manifest = build_networks_test_map.write_networks_test_map_bundle(map_dir, seed_db=True)
             assert len(manifest["zones"]) == 7
@@ -956,7 +851,6 @@ def run_self_test() -> None:
             assert {w["item_id"] for w in z7["workbenches"]} == set(ZONE7_WORKBENCH_ITEMS)
 
             world_dir = map_dir / "world"
-            # Verify data.db warp zone7_craft & networks.db seeded workbenches
             con_data = sqlite3.connect(str(world_dir / "data.db"))
             try:
                 warp_names = {
@@ -980,7 +874,6 @@ def run_self_test() -> None:
             pre_snap = snapshot_networks_sqlite(world_dir)
             assert pre_snap["total_networks_rows"] >= 32
 
-            # 4. Simulate placing a new Quantum Storage + drawer update, checkpoint, and verify restart persistence
             net_db = world_dir / "networks.db"
             con = sqlite3.connect(str(net_db))
             try:
@@ -1007,7 +900,6 @@ def run_self_test() -> None:
             ok_persist, detail_persist = verify_sqlite_snapshots_match(mid_snap, post_snap)
             assert ok_persist, f"persistence check failed: {detail_persist}"
 
-            # 5. Verify Fabric 26.3 zh_cn client profile staging & mod artifact pin
             assert NETWORKS_FABRIC_26_3_MODS["minecraft-mod-mcp"][0] == "minecraft-mcp-26.3-fabric-v0.4.40.jar"
             fake_jar = td_path / "minecraft-mcp-26.3-fabric-v0.4.40.jar"
             fake_jar.write_bytes(b"PK\x03\x04fakemcpjar")
@@ -1035,7 +927,6 @@ def run_self_test() -> None:
     finally:
         httpd.shutdown()
         httpd.server_close()
-
 
 def main() -> int:
     ap = argparse.ArgumentParser(
@@ -1072,7 +963,6 @@ def main() -> int:
     failed = [r for r in results if not r.passed]
     print(f"\n=== Summary: {len(results) - len(failed)}/{len(results)} passed ===")
     return 1 if failed else 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

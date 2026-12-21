@@ -1,9 +1,3 @@
-//! Exhaustive Component Test Suite 2:
-//! Cargo (Vacuum anti-loss, SmartGrabber non-double-tick, DueMachine residual drain),
-//! ChainTransportEngine (target dedup, RoundRobin),
-//! Crafting & Assembly (AutoCrafter non-withhold OutputFull, O(log N) power probe,
-//! atomic rollback, AssemblyWorkshop, SmartCraftingGrid),
-//! and Live Multi-Tick Engine conservation.
 
 use std::collections::HashMap;
 
@@ -292,7 +286,6 @@ fn test_autocrafter_non_withhold_output_full_binary_search_power_and_rollback() 
     let (_inputs, decoded_out) = decode_blueprint(&bp);
     assert_eq!(decoded_out.amount, 4);
 
-    // 1. Non-withhold mode with residual internal_output and full network must return OutputFull
     let mut net_full = MockNet::new(1000, 0);
     let mut ac = AutoCrafterState::basic(10, false); ac.blueprint = Some(bp.clone());
     ac.advanced = true;
@@ -302,7 +295,6 @@ fn test_autocrafter_non_withhold_output_full_binary_search_power_and_rollback() 
     assert_eq!(out, AutoCraftOutcome::OutputFull);
     assert_eq!(ac.internal_output.as_ref().unwrap().amount, 8);
 
-    // 2. O(log N) binary-search partial power probe with HUGE craft_limit = 100_000 (power for 7 batches)
     let mut net_pow = MockNet::new(70, 1_000_000);
     net_pow.add(&planks, 200_000);
     let mut ac_big = AutoCrafterState::advanced(10, false, 100_000, 100_000); ac_big.blueprint = Some(bp.clone());
@@ -320,7 +312,6 @@ fn test_autocrafter_non_withhold_output_full_binary_search_power_and_rollback() 
         other => panic!("expected Crafted 7 batches, got {:?}", other),
     }
 
-    // 3. Atomic zero-loss rollback on mid-withdrawal failure
     let mut net_fail = MockNet::new(1000, 1000);
     net_fail.add(&planks, 10);
     net_fail.fail_key = Some(planks.clone());
@@ -328,7 +319,6 @@ fn test_autocrafter_non_withhold_output_full_binary_search_power_and_rollback() 
     let _ = tick_auto_crafter(&mut ac_rb, &mut net_fail);
     assert_eq!(net_fail.stock(&planks), 10);
 
-    // 4. Cached craft_from_grid
     let mut net_grid = MockNet::new(1000, 1000);
     net_grid.add(&planks, 8);
     let res = craft_from_grid(&grid, &mut net_grid, 4).expect("craft sticks");
@@ -367,7 +357,6 @@ fn test_assembly_workshop_and_multi_tick_engine_conservation() {
     assert!(reports.iter().map(|r| r.total_batches_crafted).sum::<i64>() >= 1);
     assert!(net.stock(&sticks) >= 8);
 
-    // Live tick_all_networks over 50 ticks verifying zero item loss
     let mut graph = NetworkGraph::new();
     let mut storage = StorageRegistry::new();
     let ctrl = ow(0, 64, 0);

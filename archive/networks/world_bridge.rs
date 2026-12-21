@@ -1,9 +1,3 @@
-//! Horizon Mod SDK bridge for NetworksExpansion.
-//!
-//! Translates between pure-Rust Networks types (`BlockCoord`, `ItemKey`,
-//! `NetworkItemDef`, `GuiSlotItem`) and verified Horizon SDK `sdk-95beb8fa`
-//! handles (`ServerHost`, `Host`, `PlayerRef`, `LevelRef`, `ItemStack`,
-//! `BlockState`, `BlockKey`, `DimensionKey`, `Compound`, `Tag`).
 
 use mod_api::{
     BlockUpdateFlags, Compound, DimensionKey, Host, Identifier, ItemStack, LevelRef, PlayerRef,
@@ -14,20 +8,14 @@ use super::gui::GuiSlotItem;
 use super::items::{NetworkItemDef, find_item};
 use super::types::{BlockCoord, ItemKey, MatchOption, StoredItemStack};
 
-/// Key inside `minecraft:custom_data` identifying a Networks / NetworksExpansion custom item.
 pub const CUSTOM_DATA_ITEM_ID_KEY: &str = "akai_network_item";
 
-/// Key inside `minecraft:custom_data` storing serialized per-tool state (e.g. bound coordinates).
 pub const CUSTOM_DATA_TOOL_STATE_KEY: &str = "akai_network_tool_state";
 
-/// Exclusive upper bound of the player's main inventory slots (`0..36`: 0..9 hotbar, 9..36 storage).
 const MAIN_INVENTORY_SLOT_LIMIT: u32 = 36;
 
-/// Off-hand slot index in Horizon's `player_inventory_slots` / `set_inventory_slot` mapping.
 const OFFHAND_INVENTORY_SLOT: u32 = 40;
 
-/// Returns the player's current dimension identifier (e.g. `"minecraft:overworld"`),
-/// defaulting to `"minecraft:overworld"` if the player handle is stale or unavailable.
 pub fn player_dim_id(host: &dyn ServerHost, player: PlayerRef) -> String {
     player
         .dimension(host)
@@ -35,11 +23,6 @@ pub fn player_dim_id(host: &dyn ServerHost, player: PlayerRef) -> String {
         .unwrap_or_else(|| "minecraft:overworld".to_string())
 }
 
-/// Parses a dimension identifier string into a Horizon `DimensionKey`.
-///
-/// Supports canonical (`"minecraft:overworld"`, `"minecraft:the_nether"`, `"minecraft:the_end"`),
-/// short aliases (`"overworld"`, `"the_nether"`, `"nether"`, `"the_end"`, `"end"`), and
-/// `Identifier::parse` normalization, falling back to `DimensionKey::OVERWORLD` for unknown dims.
 pub fn parse_dim_key(dim: &str) -> DimensionKey {
     let trimmed = dim.trim();
     if let Ok(id) = Identifier::parse(trimmed) {
@@ -58,12 +41,10 @@ pub fn parse_dim_key(dim: &str) -> DimensionKey {
     }
 }
 
-/// Extracts the `akai_network_item` custom item ID from an `ItemStack`'s `minecraft:custom_data`.
 pub fn extract_custom_item_id(stack: &ItemStack) -> Option<String> {
     extract_custom_data_string(stack, CUSTOM_DATA_ITEM_ID_KEY)
 }
 
-/// Extracts the `akai_network_tool_state` payload from an `ItemStack`'s `minecraft:custom_data`.
 pub fn extract_tool_state(stack: &ItemStack) -> Option<String> {
     extract_custom_data_string(stack, CUSTOM_DATA_TOOL_STATE_KEY)
 }
@@ -81,8 +62,6 @@ fn extract_custom_data_string(stack: &ItemStack, key: &str) -> Option<String> {
     }
 }
 
-/// Converts a Horizon `ItemStack` into a pure-Rust `ItemKey`, preserving both the canonical
-/// `minecraft:*` item ID and any Networks `custom_item_id`, display name, and lore.
 pub fn item_stack_to_item_key(host: &dyn Host, stack: &ItemStack) -> Option<ItemKey> {
     let raw_id = stack.item().id(host);
     if raw_id.is_empty() || raw_id == "minecraft:air" {
@@ -114,9 +93,6 @@ pub fn item_stack_to_item_key(host: &dyn Host, stack: &ItemStack) -> Option<Item
     }
 }
 
-/// Builds a Horizon `ItemStack` for a registered `NetworkItemDef` with `minecraft:custom_data`,
-/// localized `minecraft:custom_name`, `minecraft:lore`, and `minecraft:enchantment_glint_override`
-/// when applicable (tools and high-tier items).
 pub fn build_horizon_item(
     host: &dyn Host,
     def: &NetworkItemDef,
@@ -168,11 +144,6 @@ pub fn build_horizon_item(
     stack
 }
 
-/// Builds a Horizon `ItemStack` from an `ItemKey`.
-///
-/// If `key.custom_item_id` is set, resolves the registered `NetworkItemDef` via `find_item`
-/// (falling back to a synthetic custom-data stack if the ID is not in the static catalog);
-/// otherwise constructs a vanilla stack for `key.item_id`.
 pub fn build_item_key_stack(
     host: &dyn Host,
     key: &ItemKey,
@@ -264,7 +235,6 @@ pub fn build_item_key_stack(
         .or_else(|| build_plain_vanilla_stack(host, &key.item_id, clamped_count))
 }
 
-/// Converts a `GuiSlotItem` into a display `ItemStack` for virtual chest menus.
 pub fn gui_slot_to_horizon_stack(host: &dyn Host, slot: &GuiSlotItem) -> Option<ItemStack> {
     let count = slot.count.clamp(1, 64) as u32;
     let mut stack = build_plain_vanilla_stack(host, &slot.material, count)?;
@@ -276,10 +246,6 @@ pub fn gui_slot_to_horizon_stack(host: &dyn Host, slot: &GuiSlotItem) -> Option<
     Some(stack)
 }
 
-/// Places a vanilla block at `coord` using Horizon's `Host::level`, `Host::block_key`,
-/// `Host::block_state_default`, and `LevelRef::set_block`.
-///
-/// Returns `true` when the block state was resolved and `set_block` succeeded.
 pub fn place_world_block(
     host: &mut dyn ServerHost,
     coord: &BlockCoord,
@@ -314,8 +280,6 @@ pub fn place_world_block(
         .is_ok()
 }
 
-/// Reads the canonical block ID (e.g. `"minecraft:crafting_table"`, `"minecraft:chest"`,
-/// `"minecraft:barrel"`) at `coord` using Horizon's `LevelRef::block` / `LevelRef::block_state`.
 pub fn get_world_block_id(host: &dyn ServerHost, coord: &BlockCoord) -> Option<String> {
     let level = resolve_level(host, &coord.dim)?;
     let pos = coord.to_array();
@@ -337,14 +301,10 @@ pub fn get_world_block_id(host: &dyn ServerHost, coord: &BlockCoord) -> Option<S
     }
 }
 
-/// Replaces the block at `coord` with `minecraft:air`.
 pub fn clear_world_block(host: &mut dyn ServerHost, coord: &BlockCoord) -> bool {
     place_world_block(host, coord, "minecraft:air")
 }
 
-/// Decrements 1 item from the player's main hand or off-hand slot.
-///
-/// Skips consumption and returns `true` when the player is in creative mode.
 pub fn decrement_held_item(
     host: &mut dyn ServerHost,
     player: PlayerRef,
@@ -374,7 +334,6 @@ pub fn decrement_held_item(
     player.set_inventory_slot(host, slot, next_stack).is_ok()
 }
 
-/// Counts the total quantity of items matching `key` across the player's main inventory (`0..36`).
 pub fn count_player_item(host: &dyn ServerHost, player: PlayerRef, key: &ItemKey) -> i64 {
     let Some(slots) = player.inventory_slots(host) else {
         return 0;
@@ -393,10 +352,6 @@ pub fn count_player_item(host: &dyn ServerHost, player: PlayerRef, key: &ItemKey
     total
 }
 
-/// Atomically consumes all `(ItemKey, i64)` requirements from the player's main inventory (`0..36`).
-///
-/// Verifies every requirement can be satisfied before mutating any inventory slot; returns `false`
-/// without modifying the inventory if any item is short.
 pub fn consume_player_items(
     host: &mut dyn ServerHost,
     player: PlayerRef,
@@ -483,11 +438,6 @@ pub fn consume_player_items(
     true
 }
 
-/// Gives `amount` of `key` to `player`, splitting across stack-sized chunks via `PlayerRef::give_stack`.
-///
-/// Pre-checks that the player's main inventory (`0..36`) has enough free slot / stack space
-/// before giving any items so bulk operations (e.g. Craft x64) fail atomically without
-/// partial grants.
 pub fn give_player_item_key(
     host: &mut dyn ServerHost,
     player: PlayerRef,
@@ -501,8 +451,6 @@ pub fn give_player_item_key(
 
     let max_stack = i64::from(key.max_stack_size().clamp(1, 64));
 
-    // Pre-build a probe stack to verify NBT construction succeeds and to match exact
-    // stackable components against existing inventory slots.
     let probe_count = amount.min(max_stack) as u32;
     let Some(first_stack) = build_item_key_stack(host, key, probe_count, zh) else {
         return false;
@@ -553,7 +501,6 @@ pub fn give_player_item_key(
     true
 }
 
-/// Collects all non-empty items in the player's main inventory (`0..36`) as `(slot_index, ItemKey, count)`.
 pub fn collect_player_inventory(
     host: &dyn ServerHost,
     player: PlayerRef,
@@ -573,8 +520,6 @@ pub fn collect_player_inventory(
     out
 }
 
-/// Removes all main-inventory (`0..36`) stacks matching `predicate` from `player` and returns
-/// the collected `(ItemKey, count)` entries for depositing into a network or storage container.
 pub fn deposit_all_from_player<F>(
     host: &mut dyn ServerHost,
     player: PlayerRef,
@@ -606,7 +551,6 @@ where
     deposited
 }
 
-/// Ergonomic wrapper around a mutable Horizon `ServerHost` and `PlayerRef` for player inventory operations.
 pub struct HorizonPlayerInventory<'a> {
     host: &'a mut dyn ServerHost,
     player: PlayerRef,
@@ -714,12 +658,6 @@ impl super::workbench_gui::PlayerInventoryAccess for HorizonPlayerInventory<'_> 
     }
 }
 
-
-// ============================================================================
-// Real Vanilla Container & Furnace Block-Entity NBT Bridge
-// ============================================================================
-
-/// Returns `true` if `block_id` is a vanilla smelting furnace (Furnace, Blast Furnace, Smoker).
 pub fn is_vanilla_furnace_block(block_id: &str) -> bool {
     matches!(
         block_id,
@@ -727,7 +665,6 @@ pub fn is_vanilla_furnace_block(block_id: &str) -> bool {
     )
 }
 
-/// Returns `true` if `block_id` is a supported vanilla container block entity.
 pub fn is_vanilla_container_block(block_id: &str) -> bool {
     is_vanilla_furnace_block(block_id)
         || matches!(
@@ -743,7 +680,6 @@ pub fn is_vanilla_container_block(block_id: &str) -> bool {
         || block_id.ends_with("_shulker_box")
 }
 
-/// Returns `true` if `item_id` is a common vanilla furnace fuel routed to Furnace Slot 1.
 pub fn is_vanilla_furnace_fuel(item_id: &str) -> bool {
     matches!(
         item_id,
@@ -784,7 +720,6 @@ fn vanilla_container_slot_count(block_id: &str) -> u8 {
     }
 }
 
-/// Reads the `Items` NBT list from a real Minecraft block entity at `coord` into `(slot, StoredItemStack)`.
 pub fn read_world_block_entity_slots(
     host: &dyn ServerHost,
     coord: &BlockCoord,
@@ -877,9 +812,6 @@ fn write_world_block_entity_slots(
     be.merge_data(host, patch).unwrap_or(false)
 }
 
-/// Inserts up to `amount` of `key` directly into a live vanilla container or Furnace at `coord`.
-/// For Furnaces (`minecraft:furnace` / `blast_furnace` / `smoker`), automatically routes fuel to
-/// Slot 1 and smeltable inputs to Slot 0!
 pub fn insert_into_world_container(
     host: &mut dyn ServerHost,
     coord: &BlockCoord,
@@ -949,8 +881,6 @@ pub fn insert_into_world_container(
     inserted
 }
 
-/// Extracts up to `max_amount` of a matching item from a live vanilla container or Furnace at `coord`.
-/// For Furnaces (`minecraft:furnace` / `blast_furnace` / `smoker`), ONLY extracts from Slot 2 (output)!
 pub fn extract_from_world_container(
     host: &mut dyn ServerHost,
     coord: &BlockCoord,
@@ -994,8 +924,6 @@ pub fn extract_from_world_container(
     extracted
 }
 
-/// Syncs live Minecraft world containers/furnaces adjacent to active cargo/line machines
-/// into `VirtualWorldInventories` before ticking, and flushes deltas back after ticking.
 pub fn sync_world_containers_with_virtual(
     host: &mut dyn ServerHost,
     coords: &[BlockCoord],
@@ -1017,15 +945,12 @@ pub fn sync_world_containers_with_virtual(
             virtual_invs.insert_container(*coord, visible.clone());
             snapshots.push((*coord, block_id, visible));
         } else {
-            // Container was broken or replaced in world; purge stale virtual ghost.
             virtual_invs.containers.remove(coord);
         }
     }
     snapshots
 }
 
-/// Flushes container deltas produced by `tick_all_networks` back into real Minecraft world
-/// containers and Furnaces (respecting Furnace slot 0=input, 1=fuel, 2=output).
 pub fn flush_virtual_deltas_to_world(
     host: &mut dyn ServerHost,
     snapshots: &[(BlockCoord, String, Vec<StoredItemStack>)],
@@ -1036,7 +961,6 @@ pub fn flush_virtual_deltas_to_world(
         if after == *before {
             continue;
         }
-        // Compute net additions & removals per ItemKey
         let mut counts_before: std::collections::HashMap<ItemKey, i64> = std::collections::HashMap::new();
         for st in before {
             *counts_before.entry(st.key.clone()).or_insert(0) += st.amount;

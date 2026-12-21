@@ -1,10 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Idempotent, non-interactive environment setup for Akai (Horizon 26.3)
-# Configures Rust 1.99.1, Horizon Mod SDK (.horizon/sdk/api), Horizon Linux x86_64
-# binaries, prebuilt server SDK, Lavapipe software Vulkan, and Minecraft 26.3 resources.
-
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SDK_REPO="${SDK_REPO:-Sayayai/horizonarm}"
 SDK_TAG="${SDK_TAG:-sdk-c666da0c}"
@@ -20,7 +16,6 @@ PREPARE_MC_263="${PREPARE_MC_263:-1}"
 
 export DEBIAN_FRONTEND=noninteractive
 
-# 1. Ensure ~/.bashrc works in non-interactive shells and exports Horizon paths
 if [[ -f "${HOME}/.bashrc" ]]; then
   sed -i '/case \$- in/,/esac/d' "${HOME}/.bashrc" 2>/dev/null || true
 fi
@@ -36,13 +31,11 @@ for line in \
   grep -qxF "${line}" "${HOME}/.bashrc" || echo "${line}" >> "${HOME}/.bashrc"
 done
 
-# 2. Pinned Rust toolchain (must match Horizon SDK prebuilt ABI)
 if ! rustup toolchain list | grep -q "^${RUST_PIN}"; then
   echo "[setup] Installing Rust ${RUST_PIN} toolchain..."
   rustup toolchain install "${RUST_PIN}" --profile minimal
 fi
 
-# 3. Lavapipe software Vulkan + Xvfb for Stage 3 --offscreen UI tests
 if [[ ! -f /usr/share/vulkan/icd.d/lvp_icd.json ]] || ! command -v xvfb-run >/dev/null 2>&1; then
   echo "[setup] Installing mesa-vulkan-drivers and xvfb..."
   sudo apt-get update -qq
@@ -59,7 +52,6 @@ download_asset() {
   fi
 }
 
-# 4. Horizon Mod SDK source into .horizon/sdk/api (for cargo test)
 if [[ ! -f "${REPO_ROOT}/.horizon/sdk/api/crates/horizon-mod-api/Cargo.toml" ]]; then
   echo "[setup] Downloading Horizon Mod SDK (${SDK_TAG}) into .horizon/sdk/api..."
   mkdir -p "${REPO_ROOT}/.horizon/sdk/api" /tmp/horizon-sdk-dl
@@ -70,7 +62,6 @@ if [[ ! -f "${REPO_ROOT}/.horizon/sdk/api/crates/horizon-mod-api/Cargo.toml" ]];
   rm -rf /tmp/horizon-sdk-dl
 fi
 
-# 5. Horizon Linux x86_64 binaries (horizon-server, horizon-client, horizon-ctl, horizon-prepare)
 if [[ ! -x "${HORIZON_BIN_DIR}/horizon-server" ]]; then
   echo "[setup] Downloading Horizon Linux x86_64 binaries (${SDK_TAG})..."
   mkdir -p "${HORIZON_BIN_ROOT}"
@@ -79,7 +70,6 @@ if [[ ! -x "${HORIZON_BIN_DIR}/horizon-server" ]]; then
   rm -f "${HORIZON_BIN_ROOT}/horizon-linux-x86_64.tar.gz"
 fi
 
-# 6. Prebuilt server SDK (runtime + api slices for compiling native libakai.so)
 if [[ ! -f "${HORIZON_SERVER_SDK}/horizon-prebuilt.json" ]] || [[ ! -f "${HORIZON_SERVER_SDK}/native_mod_entry.rs.template" ]]; then
   echo "[setup] Downloading Horizon prebuilt server SDK (${SDK_TAG})..."
   mkdir -p "${HORIZON_SERVER_SDK}"
@@ -90,9 +80,6 @@ if [[ ! -f "${HORIZON_SERVER_SDK}/horizon-prebuilt.json" ]] || [[ ! -f "${HORIZO
   rm -f "${HORIZON_SERVER_SDK}"/*.tar.xz
 fi
 
-# 7. Link or prepare Minecraft 26.3 resources only if the user already has local game files
-# (Horizon requires resources prepared from your own copy of Minecraft Java Edition;
-# this script does not download Mojang game jars.)
 if [[ ! -d "${RESOURCES_DIR}" ]] && [[ -f "${MC263_DIR}/server.jar" ]] && [[ -f "${MC263_DIR}/versions/26.3/26.3.jar" ]] && [[ -x "${JDK25_DIR}/bin/java" ]] && [[ -f "${HORIZON_SRC_DIR}/research-lock.json" ]]; then
   echo "[setup] Preparing Minecraft 26.3 resources from local ${MC263_DIR}..."
   "${HORIZON_BIN_DIR}/horizon-prepare" \

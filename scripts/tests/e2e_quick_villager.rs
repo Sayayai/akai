@@ -1,5 +1,3 @@
-//! Module E2E: QuickVillager (NBT sanitization, Mojang head textures, nesting/size guards,
-//! client-localized trade previews for items, blocks, enchantments, curing & wandering traders).
 
 use akai::config::QuickVillagerConfig;
 use akai::modules::quick_villager::nbt_codec::{
@@ -25,7 +23,6 @@ fn villager_nbt_roundtrip_client_localized_trades_and_guards() {
         .item_key(&Identifier::parse("minecraft:player_head").unwrap())
         .unwrap();
 
-    // Librarian with Mending enchanted book + Bookshelf trade
     let mut ench_levels = Compound::new();
     ench_levels.insert("minecraft:mending".into(), Tag::Int(1));
     let mut stored_ench = Compound::new();
@@ -89,7 +86,6 @@ fn villager_nbt_roundtrip_client_localized_trades_and_guards() {
     assert!(!clean.contains_key(&"Pos".into()));
     assert!(!is_baby(&clean));
 
-    // Chinese client encoding
     let cfg = QuickVillagerConfig::default();
     let (head_zh, name_zh, lore_zh) = encode_villager_item_core_with_lang(
         None,
@@ -108,7 +104,6 @@ fn villager_nbt_roundtrip_client_localized_trades_and_guards() {
     assert!(zh_lines.iter().any(|l| l.contains("群系：平原")));
     assert!(zh_lines.iter().any(|l| l.contains("交易预览：")));
 
-    // Native Minecraft translation keys allow ANY client to localize items, enchantments & professions
     let lore_debug = format!("{lore_zh:?}");
     for key in [
         "entity.minecraft.villager.librarian",
@@ -122,7 +117,6 @@ fn villager_nbt_roundtrip_client_localized_trades_and_guards() {
         assert!(lore_debug.contains(key), "missing translation key: {key}");
     }
 
-    // English client encoding
     let (_head_en, name_en, lore_en) = encode_villager_item_core_with_lang(
         None,
         head_key,
@@ -139,7 +133,6 @@ fn villager_nbt_roundtrip_client_localized_trades_and_guards() {
     assert!(en_lines.iter().any(|l| l.contains("Level: Journeyman")));
     assert!(en_lines.iter().any(|l| l.contains("Trades:")));
 
-    // Unfiltered librarian trades include bookshelf with `block.minecraft.bookshelf`
     let unfiltered = collect_trade_preview_texts(None, "minecraft:villager", Some("minecraft:librarian"), &clean, false, 10);
     assert_eq!(unfiltered.len(), 2);
     assert!(format!("{:?}", unfiltered[1]).contains("block.minecraft.bookshelf"));
@@ -148,26 +141,22 @@ fn villager_nbt_roundtrip_client_localized_trades_and_guards() {
     assert_eq!(item_translation_key(None, "minecraft:wheat"), "item.minecraft.wheat");
     assert_eq!(item_translation_key(None, "minecraft:bookshelf"), "block.minecraft.bookshelf");
 
-    // Decode round-trip
     let decoded = decode_villager_item(&head_zh).expect("decode head");
     assert_eq!(decoded.entity_type, "minecraft:villager");
     assert_eq!(decoded.pickup_uid, "pickup-zh-001");
     assert_eq!(get_i32(&decoded.entity_nbt, "Xp"), Some(125));
 
-    // Built-in Mojang textures
     assert!(resolve_profile_component("minecraft:villager", Some("minecraft:librarian"), false, &cfg.textures).is_some());
     assert!(resolve_profile_component("minecraft:villager", None, true, &cfg.textures).is_some());
     assert!(resolve_profile_component("minecraft:zombie_villager", Some("minecraft:farmer"), false, &cfg.textures).is_some());
     assert!(resolve_profile_component("minecraft:wandering_trader", None, false, &cfg.textures).is_some());
 
-    // Curing zombie villager & wandering trader
     let mut zombie = Compound::new();
     zombie.insert("ConversionTime".into(), Tag::Int(2400));
     assert!(build_lore_for_lang(None, "minecraft:zombie_villager", &zombie, &cfg, "zh_cn").iter().any(|l| l.plain().contains("120 秒")));
     assert!(build_lore_for_lang(None, "minecraft:zombie_villager", &zombie, &cfg, "en_us").iter().any(|l| l.plain().contains("120s")));
     assert_eq!(build_display_name_for_lang("minecraft:wandering_trader", &Compound::new(), "zh_cn").plain(), "流浪商人");
 
-    // Nesting & size guards with localized errors
     let mut nested = raw.clone();
     nested.insert("akai_quick_villager".into(), Tag::Compound(Compound::new()));
     assert!(contains_nested_quick_villager(&Tag::Compound(nested.clone()), 0));

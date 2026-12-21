@@ -8,8 +8,6 @@ pub const SYNCMATICA_VERSION: &str = "0.3.14-akai";
 pub const MAX_CHUNK_SIZE: usize = 16_384;
 pub const MAX_WIRE_CHUNK_LEN: usize = 65_536;
 
-/// All 18 Syncmatica Play sub-channels under `syncmatica:main`.
-/// Note: `Message` is intentionally spelled `syncmatica:mesage` (single `s`) for upstream compat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PacketType {
     RegisterMetadata,
@@ -568,7 +566,6 @@ pub fn decode_position_data(
     })
 }
 
-/// Sanitize a Syncmatica filename, rejecting path traversal or invalid empty stems.
 pub fn clean_file_name(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim().replace('\0', "");
     let base = trimmed

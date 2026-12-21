@@ -1,5 +1,3 @@
-//! Performance benchmark & stress suite for Akai NetworksExpansion.
-//! Run with: `cargo test --release --test e2e_networks_perf -- --nocapture`
 
 use std::time::Instant;
 
@@ -29,7 +27,6 @@ fn ow(x: i32, y: i32, z: i32) -> BlockCoord {
 fn bench_networks_hot_paths() {
     println!("\n================ NETWORKS PERFORMANCE BENCHMARK ================");
 
-    // 1. Item & Recipe Catalog Lookups
     let t0 = Instant::now();
     let mut found_hits = 0usize;
     let probe_ids = [
@@ -88,7 +85,6 @@ fn bench_networks_hot_paths() {
         dt_match_recipe.as_secs_f64() * 1000.0
     );
 
-    // 2. Topology BFS (4,000 nodes x 50 runs)
     let mut graph = NetworkGraph::new();
     let ctrl = ow(0, 64, 0);
     graph.place_machine(NetworkMachineData::new(ctrl.clone(), "NTW_CONTROLLER", NodeType::Controller));
@@ -120,7 +116,6 @@ fn bench_networks_hot_paths() {
         dt_bfs.as_secs_f64() * 1000.0
     );
 
-    // 3. StorageRegistry (49 storages, 50k deposit/withdraw + 500 all_items)
     let mut storage = StorageRegistry::new();
     let mut access_coords: Vec<(BlockCoord, AccessMode)> = Vec::new();
     for i in 0..32i32 {
@@ -181,7 +176,6 @@ fn bench_networks_hot_paths() {
         dt_all_items.as_secs_f64() * 1000.0
     );
 
-    // 4. GridSearchEngine (1,000 items x 200 searches)
     let grid_items: Vec<StoredItemStack> = (0..1_000)
         .map(|i| {
             let mut k = ItemKey::vanilla(format!("minecraft:stone_brick_{i}"));
@@ -205,7 +199,6 @@ fn bench_networks_hot_paths() {
         dt_grid_search.as_secs_f64() * 1000.0
     );
 
-    // 5. SQLite flush_runtime_to_db (200 machines + 32 quantums + 16 drawers + 4 cells x 5 flushes)
     let mut db_graph = NetworkGraph::new();
     db_graph.place_machine(NetworkMachineData::new(ow(0, 64, 0), "NTW_CONTROLLER", NodeType::Controller));
     for i in 1..200i32 {
@@ -222,7 +215,6 @@ fn bench_networks_hot_paths() {
         dt_sqlite_flush.as_secs_f64() * 1000.0
     );
 
-    // 6. Live tick_all_networks (200 ticks on active cargo + power + chain network)
     let mut tick_graph = NetworkGraph::new();
     let mut tick_storage = StorageRegistry::new();
     let mut world_invs = VirtualWorldInventories::new();
@@ -295,7 +287,6 @@ fn bench_mega_storage_and_multistage_crafting() {
 
     println!("\n================ MEGA-STORAGE + MULTI-STAGE CRAFTING ================");
 
-    // [10] Mega-Storage: 256 Quantum Storages + 64 Drawers + 8 CellDrives (328 storages), 50k ops
     let mut mega_storage = StorageRegistry::new();
     let mut mega_coords: Vec<(BlockCoord, AccessMode)> = Vec::new();
     for i in 0..256i32 {
@@ -315,7 +306,6 @@ fn bench_mega_storage_and_multistage_crafting() {
     let mega_keys: Vec<ItemKey> = (0..256)
         .map(|i| ItemKey::vanilla(format!("minecraft:mega_item_{i}")))
         .collect();
-    // Seed each of the 256 quantum storages with its own distinct item
     for (i, k) in mega_keys.iter().enumerate() {
         if let Some(qs) = mega_storage.quantum_storages.get_mut(&ow(i as i32, 80, 0)) {
             qs.deposit(k, 1_000, MatchOption::Exact, true);
@@ -337,7 +327,6 @@ fn bench_mega_storage_and_multistage_crafting() {
         dt_mega_io.as_secs_f64() * 1000.0
     );
 
-    // [11] 5-Stage Cascaded DAG Crafting in a SINGLE tick (registered in reverse order!)
     struct BenchNet(akai::modules::networks::types::FxHashMap<ItemKey, i64>);
     impl CraftingNetworkAccess for BenchNet {
         fn count_item(&self, key: &ItemKey) -> i64 {
@@ -366,7 +355,6 @@ fn bench_mega_storage_and_multistage_crafting() {
         .map(|s| ItemKey::vanilla(format!("minecraft:tier_{s}_core")))
         .collect();
     let mut ws = AssemblyWorkshopState::new();
-    // Push drives in REVERSE dependency order (Stage 5 -> Stage 1) to verify DAG topological sort!
     for s in (1..=5).rev() {
         let mut grid: [Option<ItemKey>; 9] = Default::default();
         grid[0] = Some(stages[s - 1].clone());
@@ -378,7 +366,7 @@ fn bench_mega_storage_and_multistage_crafting() {
             output: StoredItemStack::new(stages[s].clone(), 1),
         };
         let mut drv = AssemblyDriveState::new(format!("drv-{s}"));
-        drv.overclock_cores = 4; // 16x speed
+        drv.overclock_cores = 4;
         drv.cards.push(
             AssemblyCardData::new(format!("card-{s}"), CraftLimit::StockTarget(16))
                 .with_blueprint(bp)
@@ -391,7 +379,6 @@ fn bench_mega_storage_and_multistage_crafting() {
     let t0 = Instant::now();
     let _reports = ws.tick_all_drives(&mut net);
     let dt_dag = t0.elapsed();
-    // Because DAG topological sort ran Stage 1 -> 2 -> 3 -> 4 -> 5 in ONE tick, Stage 5 is produced immediately!
     let t5_stock = *net.0.get(&stages[5]).unwrap_or(&0);
     assert!(t5_stock >= 1, "5-stage reverse-registered DAG must produce Tier 5 in 1 tick! got {t5_stock}");
     println!(
@@ -400,7 +387,6 @@ fn bench_mega_storage_and_multistage_crafting() {
         dt_dag.as_secs_f64() * 1000.0
     );
 
-    // [12] Incremental Dirty SQLite Flush vs Full Flush on 1,000-node mega-base (10 dirty rows x 5)
     let mut big_graph = NetworkGraph::new();
     big_graph.place_machine(NetworkMachineData::new(ow(0, 64, 0), "NTW_CONTROLLER", NodeType::Controller));
     for i in 1..1_000i32 {
@@ -426,7 +412,6 @@ fn bench_mega_storage_and_multistage_crafting() {
         dt_dirty.as_secs_f64() * 1000.0
     );
 
-    // [13] O(1) Incremental Topology Attach: 1,000 new bridges onto a live 4,000-node cached network
     let mut inc_graph = NetworkGraph::new();
     let ictrl = ow(0, 64, 0);
     inc_graph.place_machine(NetworkMachineData::new(ictrl, "NTW_CONTROLLER", NodeType::Controller));
@@ -453,7 +438,6 @@ fn bench_mega_storage_and_multistage_crafting() {
         dt_inc_attach.as_secs_f64() * 1000.0
     );
 
-    // [14] Paginated GridSearchEngine::filter_and_sort_page (10,000 items x 200 pages of 45 slots!)
     let mega_grid_items: Vec<StoredItemStack> = (0..10_000)
         .map(|i| {
             let mut k = ItemKey::vanilla(format!("minecraft:mega_block_{i}"));
@@ -463,7 +447,6 @@ fn bench_mega_storage_and_multistage_crafting() {
         })
         .collect();
     let se = GridSearchEngine::new(true);
-    // Warm up meta cache once (simulating steady-state server)
     let _ = se.filter_and_sort_page(&mega_grid_items, Some("lzhx"), SortOrder::Alphabetical, 0, 45);
     let t0 = Instant::now();
     let mut page_sum = 0usize;
@@ -479,7 +462,6 @@ fn bench_mega_storage_and_multistage_crafting() {
         dt_page.as_secs_f64() * 1000.0
     );
 
-    // [15] O(1) Epoch-Cached network_all_items_cached (328 storages x 500 calls)
     let t0 = Instant::now();
     let mut cached_len = 0usize;
     for _ in 0..500 {

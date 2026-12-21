@@ -519,7 +519,6 @@ mod tests {
         };
         let dim = DimensionKey::OVERWORLD;
 
-        // /akai status
         let mut fb = CaptureFeedback::default();
         let status_cmd = CommandInvocation::new(
             vec!["akai".to_string(), "status".to_string()],
@@ -542,7 +541,6 @@ mod tests {
         assert!(fb.console[0].contains("数据库=v1"));
         assert!(fb.console[0].contains("地标数=1"));
 
-        // /akai reload with bad TOML preserves previous config
         let toml_path = tmp.join("config").join("akai.toml");
         std::fs::write(&toml_path, "this is not valid toml [[[").unwrap();
         fb.console.clear();
@@ -565,7 +563,6 @@ mod tests {
         );
         assert!(fb.console[0].contains("重载失败"));
 
-        // tab_complete reads cached homes and warps accurately (including `/home h`)
         let mut host = FakeHost::new();
         let mut suggestions = Vec::new();
         let mut tc_home_h = TabCompleteEvent {

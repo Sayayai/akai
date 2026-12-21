@@ -235,12 +235,10 @@ mod tests {
             created_at_ms: 12345,
         });
         storage.save(&path).unwrap();
-        // Second save produces `.bak`.
         storage.save(&path).unwrap();
         assert!(path.exists());
         assert!(backup_path(&path).exists());
 
-        // Corrupt primary; load recovers from `.bak`.
         fs::write(&path, "{not valid json").unwrap();
         let reloaded = PlacementStorage::load(&path).unwrap();
         assert_eq!(reloaded.len(), 1);

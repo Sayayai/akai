@@ -1,4 +1,3 @@
-//! Module E2E: Configuration (Chinese comments, sanitization, rollback, independent toggles) & Per-Player Client i18n.
 
 use std::fs;
 use std::path::PathBuf;
@@ -67,12 +66,10 @@ fn config_chinese_comments_roundtrip_legacy_compat_and_rollback() {
     let reparsed: AkaiConfig = toml::from_str(&raw).expect("reparse default toml");
     assert_eq!(reparsed, AkaiConfig::default());
 
-    // Legacy config with `language = "en_us"` parses cleanly without breaking existing servers
     fs::write(&cfg_path, "[general]\nlanguage = \"en_us\"\nmessage_prefix = \"[Test] \"\n").unwrap();
     let legacy = mgr.reload().expect("legacy reload");
     assert_eq!(legacy.general.message_prefix, "[Test] ");
 
-    // Broken TOML preserves previous active config
     fs::write(&cfg_path, "[[broken toml =\n").unwrap();
     assert!(mgr.reload().is_err());
     assert_eq!(mgr.snapshot().general.message_prefix, "[Test] ");
@@ -248,7 +245,6 @@ fn per_player_client_language_hook_live_switch_and_overrides() {
     assert_eq!(i18n::get_for_player(bob, "teleport.home.disabled"), "Homes are disabled.");
     assert_eq!(i18n::get_for_player(charlie, "teleport.home.disabled"), "家（Home）功能已禁用。");
 
-    // Live language switch for Bob (en_us -> zh_cn)
     Hooks::client_information_updated(
         &akai,
         &mut host,
@@ -262,7 +258,6 @@ fn per_player_client_language_hook_live_switch_and_overrides() {
     );
     assert_eq!(i18n::get_for_player(bob, "teleport.home.disabled"), "家（Home）功能已禁用。");
 
-    // External override files per language
     fs::write(lang_dir.join("zh_cn.toml"), "[teleport.home]\ndisabled = \"自定义中文禁用\"\n").unwrap();
     fs::write(lang_dir.join("en_us.toml"), "[teleport.home]\ndisabled = \"Custom EN disabled\"\n").unwrap();
     i18n::reload_overrides(&cfg_path);

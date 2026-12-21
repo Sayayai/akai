@@ -4,36 +4,26 @@ use serde::{Deserialize, Serialize};
 
 use super::types::{AccessMode, BlockCoord, ItemKey, ItemRequest, MatchOption, StoredItemStack};
 
-// ============================================================================
-// Constants & Shared Helpers
-// ============================================================================
-
-/// Exact Networks Quantum Storage tier capacities (Tier 0 ..= Tier 8).
 pub const QUANTUM_TIER_LIMITS: [i64; 9] = [
-    64,            // Tier 0
-    4_096,         // Tier 1
-    32_768,        // Tier 2
-    262_144,       // Tier 3
-    2_097_152,     // Tier 4
-    16_777_216,    // Tier 5
-    134_217_728,   // Tier 6
-    1_073_741_824, // Tier 7
-    i32::MAX as i64, // Tier 8 (2_147_483_647)
+    64,
+    4_096,
+    32_768,
+    262_144,
+    2_097_152,
+    16_777_216,
+    134_217_728,
+    1_073_741_824,
+    i32::MAX as i64,
 ];
 
-/// Maximum number of item types a Cell can be upgraded to by default (`CellLedger.getMaxUnitCount()`).
 pub const CELL_DEFAULT_MAX_ITEM_TYPES: usize = 64;
 
-/// Maximum serialized NBT byte length accepted by a Cell (`CellAcceptRules.MAX_ITEM_BYTES`).
 pub const CELL_MAX_ITEM_NBT_BYTES: usize = 128 * 1024;
 
-/// Maximum number of Cells held by a single `CellDriveState`.
 pub const CELL_DRIVE_MAX_CELLS: usize = 10;
 
-/// Default slot count for `NetworkCellState` (double chest = 54 slots).
 pub const NETWORK_CELL_SLOTS: usize = 54;
 
-/// Default slot count for `SimpleStorageChestState` (54 slots).
 pub const SIMPLE_STORAGE_CHEST_SLOTS: usize = 54;
 
 #[inline]
@@ -52,7 +42,6 @@ fn starts_with_ascii_ignore_case(haystack: &str, prefix: &[u8]) -> bool {
     h.len() >= prefix.len() && h[..prefix.len()].eq_ignore_ascii_case(prefix)
 }
 
-/// Returns true if `key` represents a Quantum Storage item (used for anti-nesting checks).
 #[inline]
 pub fn is_quantum_storage_item(key: &ItemKey) -> bool {
     key.custom_item_id
@@ -60,18 +49,14 @@ pub fn is_quantum_storage_item(key: &ItemKey) -> bool {
         .is_some_and(|id| contains_ascii_ignore_case(id, b"quantum_storage"))
 }
 
-/// Cell acceptance rules mirroring `CellAcceptRules.java`.
 pub struct CellAcceptRules;
 
 impl CellAcceptRules {
-    /// Rejects items whose serialized component/NBT payload exceeds 128 KiB.
     #[inline]
     pub fn is_nbt_oversized(key: &ItemKey) -> bool {
         key.nbt_bytes.len() > CELL_MAX_ITEM_NBT_BYTES
     }
 
-    /// Rejects already-initialized storage cells from being nested inside another cell.
-    /// Excludes non-cell CellNet machine blocks (`CELL_DRIVE`, `CELL_CLEANER`, `CELL_CONVERTER`, etc.).
     #[inline]
     pub fn is_used_cell(key: &ItemKey) -> bool {
         if key.nbt_bytes.is_empty() {
@@ -94,18 +79,12 @@ impl CellAcceptRules {
             || (!suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
     }
 
-    /// Returns true if the item is permitted to enter a Cell.
     #[inline]
     pub fn can_accept(key: &ItemKey) -> bool {
         !Self::is_nbt_oversized(key) && !Self::is_used_cell(key)
     }
 }
 
-// ============================================================================
-// 1. QuantumStorageState
-// ============================================================================
-
-/// State for `NetworkQuantumStorage` (Tiers 0..=8) and `AdvancedQuantumStorage`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuantumStorageState {
     pub item: Option<ItemKey>,
@@ -117,7 +96,6 @@ pub struct QuantumStorageState {
 }
 
 impl QuantumStorageState {
-    /// Creates a new empty Quantum Storage with the given limit.
     pub fn new(limit: i64, supports_custom_max: bool) -> Self {
         Self {
             item: None,
@@ -129,30 +107,24 @@ impl QuantumStorageState {
         }
     }
 
-    /// Creates a standard Networks Quantum Storage for `tier` (`0..=8`).
-    /// Tiers above 8 clamp to Tier 8 (`i32::MAX`).
     pub fn for_tier(tier: u8) -> Self {
         let idx = (tier as usize).min(QUANTUM_TIER_LIMITS.len() - 1);
         Self::new(QUANTUM_TIER_LIMITS[idx], false)
     }
 
-    /// Creates an `AdvancedQuantumStorage` supporting custom limits up to `i32::MAX`.
     pub fn advanced(limit: i64) -> Self {
         Self::new(limit.clamp(1, i32::MAX as i64), true)
     }
 
-    /// Returns remaining storable capacity (never negative).
     #[inline]
     pub fn available_space(&self) -> i64 {
         self.limit.saturating_sub(self.amount).max(0)
     }
 
-    /// Returns true if this Quantum Storage has no bound item and zero stored items.
     pub fn is_empty(&self) -> bool {
         self.item.is_none() && self.amount <= 0
     }
 
-    /// Returns true if this Quantum Storage currently holds an item matching `key`.
     pub fn matches_item(&self, key: &ItemKey, match_opt: MatchOption) -> bool {
         self.item
             .as_ref()
@@ -160,9 +132,6 @@ impl QuantumStorageState {
             .unwrap_or(false)
     }
 
-    /// Deposits `count` of `key`.
-    /// Returns the number of items accepted (including excess voided when `void_excess` is enabled
-    /// and the item matches).
     pub fn deposit(
         &mut self,
         key: &ItemKey,
@@ -197,13 +166,10 @@ impl QuantumStorageState {
         }
     }
 
-    /// Withdraws up to `req.amount` matching `req.key` under `req.match_option`.
-    /// Clears `self.item` when `amount` reaches 0 unless `self.locked` is true.
     pub fn withdraw(&mut self, req: &ItemRequest) -> i64 {
         self.withdraw_key(&req.key, req.amount, req.match_option)
     }
 
-    /// Zero-clone withdrawal by borrowed `&ItemKey`.
     pub fn withdraw_key(&mut self, key: &ItemKey, amount: i64, match_opt: MatchOption) -> i64 {
         if amount <= 0 || self.amount <= 0 {
             return 0;
@@ -227,7 +193,6 @@ impl QuantumStorageState {
         taken
     }
 
-    /// Locks or unlocks the bound item type. Unlocking an empty storage clears the item slot.
     pub fn set_locked(&mut self, locked: bool) {
         self.locked = locked;
         if !self.locked && self.amount <= 0 {
@@ -235,15 +200,11 @@ impl QuantumStorageState {
         }
     }
 
-    /// Toggles `void_excess` and returns the new state.
     pub fn toggle_void_excess(&mut self) -> bool {
         self.void_excess = !self.void_excess;
         self.void_excess
     }
 
-    /// Sets a custom capacity limit if `supports_custom_max` is true.
-    /// Accepts limits in `1..=i32::MAX`; values above `i32::MAX` are clamped to `i32::MAX`.
-    /// Returns `true` if updated, `false` if unsupported or `new_limit < 1`.
     pub fn set_custom_limit(&mut self, new_limit: i64) -> bool {
         if !self.supports_custom_max || new_limit < 1 {
             return false;
@@ -253,11 +214,6 @@ impl QuantumStorageState {
     }
 }
 
-// ============================================================================
-// 2. DrawerState (NetworksDrawer / Cargo Storage Units 1..=13)
-// ============================================================================
-
-/// Exact `StorageUnitType` tiers from `com.balugaq.netex.api.enums.StorageUnitType`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StorageUnitType {
@@ -293,7 +249,6 @@ impl StorageUnitType {
         StorageUnitType::EndGameMax,
     ];
 
-    /// 1-based tier number (`1..=13`).
     pub fn tier(self) -> u8 {
         match self {
             StorageUnitType::Tiny => 1,
@@ -320,7 +275,6 @@ impl StorageUnitType {
         }
     }
 
-    /// Maximum distinct item types stored (`32` for tiers 1..=11, `35` for tiers 12..=13).
     pub fn max_types(self) -> usize {
         match self {
             StorageUnitType::EndGameAdvanced | StorageUnitType::EndGameMax => 35,
@@ -328,7 +282,6 @@ impl StorageUnitType {
         }
     }
 
-    /// Maximum quantity stored per item type.
     pub fn max_each(self) -> i64 {
         match self {
             StorageUnitType::Tiny => 256,
@@ -360,7 +313,6 @@ impl StorageUnitType {
     }
 }
 
-/// State for `NetworksDrawer` / Cargo Storage Units (Tiers 1..=13).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DrawerState {
     pub unit_type: StorageUnitType,
@@ -391,13 +343,10 @@ impl DrawerState {
         self.unit_type.max_each()
     }
 
-    /// Returns true if the drawer already has a slot (including a locked 0-amount slot) for `key`.
     pub fn has_slot_for(&self, key: &ItemKey, match_opt: MatchOption) -> bool {
         self.slots.iter().any(|s| s.key.matches(key, match_opt))
     }
 
-    /// Deposits `count` of `key`.
-    /// Returns the number of items accepted (including excess voided when `void_excess` is true).
     pub fn deposit(&mut self, key: &ItemKey, count: i64, match_opt: MatchOption) -> i64 {
         if count <= 0 {
             return 0;
@@ -422,13 +371,10 @@ impl DrawerState {
         if self.void_excess { count } else { added }
     }
 
-    /// Withdraws up to `req.amount` matching `req.key` under `req.match_option`.
-    /// Empty slots are removed unless `self.locked` is true.
     pub fn withdraw(&mut self, req: &ItemRequest) -> i64 {
         self.withdraw_key(&req.key, req.amount, req.match_option)
     }
 
-    /// Zero-clone withdrawal by borrowed `&ItemKey`.
     pub fn withdraw_key(&mut self, key: &ItemKey, amount: i64, match_opt: MatchOption) -> i64 {
         if amount <= 0 {
             return 0;
@@ -450,7 +396,6 @@ impl DrawerState {
         amount - remaining
     }
 
-    /// Locks or unlocks the drawer. Unlocking prunes any empty reserved slots.
     pub fn set_locked(&mut self, locked: bool) {
         self.locked = locked;
         if !self.locked {
@@ -458,8 +403,6 @@ impl DrawerState {
         }
     }
 
-    /// Upgrades the drawer to a strictly higher `StorageUnitType`.
-    /// Returns `true` on upgrade, `false` if `target` is equal or lower.
     pub fn upgrade_tier(&mut self, target: StorageUnitType) -> bool {
         if target.tier() > self.unit_type.tier() {
             self.unit_type = target;
@@ -469,7 +412,6 @@ impl DrawerState {
         }
     }
 
-    /// Upgrades the drawer by one tier if not already at `EndGameMax`.
     pub fn upgrade_next(&mut self) -> bool {
         if let Some(next) = self.unit_type.next() {
             self.unit_type = next;
@@ -479,7 +421,6 @@ impl DrawerState {
         }
     }
 
-    /// Counts total stored items matching `key` under `match_opt`.
     pub fn count_of(&self, key: &ItemKey, match_opt: MatchOption) -> i64 {
         self.slots
             .iter()
@@ -487,7 +428,6 @@ impl DrawerState {
             .fold(0i64, |acc, s| acc.saturating_add(s.amount))
     }
 
-    /// Returns all non-empty stored item stacks.
     pub fn all_items(&self) -> Vec<StoredItemStack> {
         self.slots
             .iter()
@@ -496,7 +436,6 @@ impl DrawerState {
             .collect()
     }
 
-    /// Returns total quantity across all slots.
     pub fn total_amount(&self) -> i64 {
         self.slots
             .iter()
@@ -504,11 +443,6 @@ impl DrawerState {
     }
 }
 
-// ============================================================================
-// 3. CellTier, CellState, CellDriveState, EnderDriveState, EnderChannelState
-// ============================================================================
-
-/// Exact CellNet tiers from `com.ytdd9527.networksexpansion.api.cell.CellTier`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CellTier {
@@ -550,7 +484,6 @@ impl CellTier {
         CellTier::Unlimited,
     ];
 
-    /// Per-item-type capacity limit matching `CellTier.java`.
     pub fn per_type_limit(self) -> i64 {
         match self {
             CellTier::T1 => 64,
@@ -572,7 +505,6 @@ impl CellTier {
         }
     }
 
-    /// Short display label matching `CellTier.java`.
     pub fn label(self) -> &'static str {
         match self {
             CellTier::T1 => "64",
@@ -594,7 +526,6 @@ impl CellTier {
         }
     }
 
-    /// NetworksExpansion item ID for this Cell tier.
     pub fn item_id(self) -> &'static str {
         match self {
             CellTier::T1 => "NTW_EXPANSION_CELL_1",
@@ -616,7 +547,6 @@ impl CellTier {
         }
     }
 
-    /// Maximum allowed item types for this tier under a configured `max_item_types` cap.
     pub fn max_item_types_with_cap(self, cap: usize) -> usize {
         match self {
             CellTier::Unlimited => usize::MAX,
@@ -625,7 +555,6 @@ impl CellTier {
     }
 }
 
-/// Persistent state of a CellNet Storage Cell (`CellLedger` + `StorageCell`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CellState {
     pub cell_uuid: String,
@@ -637,7 +566,6 @@ pub struct CellState {
 }
 
 impl CellState {
-    /// Creates a new Cell with base `max_types = 1` (expandable via `upgrade_max_types`).
     pub fn new(cell_uuid: impl Into<String>, tier: CellTier) -> Self {
         Self {
             cell_uuid: cell_uuid.into(),
@@ -649,9 +577,6 @@ impl CellState {
         }
     }
 
-    /// Expands `max_types` by `by` up to `cap` (simulating Quantum Storage upgrades on a Cell).
-    /// Also scales `max_total_amount` proportionally to `tier.per_type_limit() * max_types`
-    /// (saturating at `i64::MAX`). Returns the actual number of types added.
     pub fn upgrade_max_types(&mut self, by: usize, cap: usize) -> usize {
         if by == 0 || self.max_types >= cap {
             return 0;
@@ -669,15 +594,12 @@ impl CellState {
         delta
     }
 
-    /// Returns total quantity of all items currently stored in this Cell.
     pub fn total_stored(&self) -> i64 {
         self.items
             .iter()
             .fold(0i64, |acc, s| acc.saturating_add(s.amount.max(0)))
     }
 
-    /// Deposits `count` of `key` into this Cell, enforcing `CellAcceptRules`, per-type limit,
-    /// `max_types`, and `max_total_amount`.
     pub fn deposit(&mut self, key: &ItemKey, count: i64, match_opt: MatchOption) -> i64 {
         if count <= 0 || !CellAcceptRules::can_accept(key) {
             return 0;
@@ -711,12 +633,10 @@ impl CellState {
         }
     }
 
-    /// Withdraws up to `req.amount` matching `req.key` under `req.match_option`.
     pub fn withdraw(&mut self, req: &ItemRequest) -> i64 {
         self.withdraw_key(&req.key, req.amount, req.match_option)
     }
 
-    /// Zero-clone withdrawal by borrowed `&ItemKey`.
     pub fn withdraw_key(&mut self, key: &ItemKey, amount: i64, match_opt: MatchOption) -> i64 {
         if amount <= 0 {
             return 0;
@@ -736,12 +656,10 @@ impl CellState {
         amount - remaining
     }
 
-    /// Clears all items from this Cell (used by `CellCleaner`), returning the removed stacks.
     pub fn clear(&mut self) -> Vec<StoredItemStack> {
         std::mem::take(&mut self.items)
     }
 
-    /// Counts items matching `key` under `match_opt`.
     pub fn count_of(&self, key: &ItemKey, match_opt: MatchOption) -> i64 {
         self.items
             .iter()
@@ -749,7 +667,6 @@ impl CellState {
             .fold(0i64, |acc, s| acc.saturating_add(s.amount))
     }
 
-    /// Returns all non-empty stored item stacks.
     pub fn all_items(&self) -> Vec<StoredItemStack> {
         self.items
             .iter()
@@ -759,7 +676,6 @@ impl CellState {
     }
 }
 
-/// State for `CellDrive`: holds up to 10 `cell_uuid`s with ownership & player whitelist.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct CellDriveState {
     pub cell_uuids: Vec<String>,
@@ -776,7 +692,6 @@ impl CellDriveState {
         }
     }
 
-    /// Inserts a cell UUID if capacity (< 10) allows and it is not already mounted.
     pub fn insert_cell(&mut self, cell_uuid: impl Into<String>) -> bool {
         let id = cell_uuid.into();
         if self.cell_uuids.len() >= CELL_DRIVE_MAX_CELLS
@@ -788,14 +703,12 @@ impl CellDriveState {
         true
     }
 
-    /// Removes a mounted cell UUID. Returns `true` if present.
     pub fn remove_cell(&mut self, cell_uuid: &str) -> bool {
         let before = self.cell_uuids.len();
         self.cell_uuids.retain(|u| u != cell_uuid);
         self.cell_uuids.len() != before
     }
 
-    /// Returns true if `player_uuid` is the owner, on the whitelist, or if no owner is set.
     pub fn can_access(&self, player_uuid: &str) -> bool {
         match &self.owner_uuid {
             None => true,
@@ -819,8 +732,6 @@ impl CellDriveState {
     }
 }
 
-/// State for `EnderDrive`: links to a shared `channel_id` so multiple EnderDrives on the same
-/// channel share the same virtual drive cells (`EnderChannelState`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct EnderDriveState {
     pub channel_id: Option<String>,
@@ -868,7 +779,6 @@ impl EnderDriveState {
     }
 }
 
-/// Shared virtual cell list for an EnderDrive channel.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnderChannelState {
     pub channel_id: String,
@@ -883,7 +793,6 @@ impl EnderChannelState {
         }
     }
 
-    /// Attaches a cell UUID to this shared channel (no duplicates).
     pub fn insert_cell(&mut self, cell_uuid: impl Into<String>) -> bool {
         let id = cell_uuid.into();
         if self.cell_uuids.iter().any(|u| u == &id) {
@@ -900,12 +809,6 @@ impl EnderChannelState {
     }
 }
 
-// ============================================================================
-// CellConverter & CellQuantumConverter Helpers (Lossless Transfers)
-// ============================================================================
-
-/// Transfers items losslessly from a `QuantumStorageState` into a `CellState`.
-/// Temporarily disables destination `void_excess` so items are never destroyed during conversion.
 pub fn transfer_quantum_to_cell(
     quantum: &mut QuantumStorageState,
     cell: &mut CellState,
@@ -932,7 +835,6 @@ pub fn transfer_quantum_to_cell(
     accepted
 }
 
-/// Transfers items losslessly from a `CellState` into a `QuantumStorageState`.
 pub fn transfer_cell_to_quantum(
     cell: &mut CellState,
     quantum: &mut QuantumStorageState,
@@ -958,8 +860,6 @@ pub fn transfer_cell_to_quantum(
     accepted
 }
 
-/// Transfers items losslessly from a `DrawerState` into a `CellState`.
-/// If `key` is `Some(k)`, transfers only that item; otherwise transfers all fitting items.
 pub fn transfer_drawer_to_cell(
     drawer: &mut DrawerState,
     cell: &mut CellState,
@@ -1004,8 +904,6 @@ pub fn transfer_drawer_to_cell(
     total_moved
 }
 
-/// Transfers items losslessly from a `CellState` into a `DrawerState`.
-/// If `key` is `Some(k)`, transfers only that item; otherwise transfers all fitting items.
 pub fn transfer_cell_to_drawer(
     cell: &mut CellState,
     drawer: &mut DrawerState,
@@ -1050,7 +948,6 @@ pub fn transfer_cell_to_drawer(
     total_moved
 }
 
-/// Transfers items losslessly from a `QuantumStorageState` into a `DrawerState`.
 pub fn transfer_quantum_to_drawer(
     quantum: &mut QuantumStorageState,
     drawer: &mut DrawerState,
@@ -1078,7 +975,6 @@ pub fn transfer_quantum_to_drawer(
     accepted
 }
 
-/// Transfers items losslessly from a `DrawerState` into a `QuantumStorageState`.
 pub fn transfer_drawer_to_quantum(
     drawer: &mut DrawerState,
     quantum: &mut QuantumStorageState,
@@ -1104,8 +1000,6 @@ pub fn transfer_drawer_to_quantum(
     accepted
 }
 
-/// Mirrors `CellQuantumConverter.convert`: extracts every item type in `cell` into one or more
-/// `QuantumStorageState`s (each capped at `quantum_limit`), decrementing `cell` losslessly.
 pub fn convert_cell_to_quantums(
     cell: &mut CellState,
     quantum_limit: i64,
@@ -1137,10 +1031,6 @@ pub fn convert_cell_to_quantums(
     output
 }
 
-// ============================================================================
-// 4. Slotted Vanilla-like Storages (NetworkCell, SimpleStorageChest, Vanilla)
-// ============================================================================
-
 fn slotted_deposit(
     slots: &mut [Option<StoredItemStack>],
     key: &ItemKey,
@@ -1153,7 +1043,6 @@ fn slotted_deposit(
     let max_stack = i64::from(key.max_stack_size().max(1));
     let mut remaining = count;
 
-    // Pass 1: merge into existing matching stacks with available room.
     for slot in slots.iter_mut() {
         if remaining <= 0 {
             break;
@@ -1171,7 +1060,6 @@ fn slotted_deposit(
         }
     }
 
-    // Pass 2: occupy empty slots up to `max_stack`.
     for slot in slots.iter_mut() {
         if remaining <= 0 {
             break;
@@ -1239,7 +1127,6 @@ fn slotted_all_items(slots: &[Option<StoredItemStack>]) -> Vec<StoredItemStack> 
         .collect()
 }
 
-/// 54-slot `NetworkCell` internal storage with stack merging up to `key.max_stack_size()`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetworkCellState {
     pub slots: Vec<Option<StoredItemStack>>,
@@ -1279,7 +1166,6 @@ impl NetworkCellState {
     }
 }
 
-/// 54-slot `SimpleStorageChest` internal storage with stack merging up to `key.max_stack_size()`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SimpleStorageChestState {
     pub slots: Vec<Option<StoredItemStack>>,
@@ -1325,7 +1211,6 @@ impl SimpleStorageChestState {
     }
 }
 
-/// Snapshot of a vanilla container (chest, barrel, hopper, shulker) exposed to a network.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VanillaContainerSnapshot {
     pub slots: Vec<Option<StoredItemStack>>,
@@ -1359,11 +1244,6 @@ impl VanillaContainerSnapshot {
     }
 }
 
-// ============================================================================
-// 5. StorageRegistry
-// ============================================================================
-
-/// Unified in-memory storage registry for all NetworksExpansion storage blocks & virtual cells.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct StorageRegistry {
     pub quantum_storages: FxHashMap<BlockCoord, QuantumStorageState>,
@@ -1375,26 +1255,20 @@ pub struct StorageRegistry {
     pub network_cells: FxHashMap<BlockCoord, NetworkCellState>,
     pub simple_chests: FxHashMap<BlockCoord, SimpleStorageChestState>,
     pub vanilla_containers: FxHashMap<BlockCoord, VanillaContainerSnapshot>,
-    /// O(1) verified deposit hint: `(net_sig, item_fingerprint) -> (slice_idx, coord)` for QuantumStorage.
     #[serde(skip)]
     quantum_hint: FxHashMap<(u64, u64), (usize, BlockCoord)>,
-    /// O(1) verified deposit hint: `(net_sig, item_fingerprint) -> (slice_idx, coord)` for Drawer.
     #[serde(skip)]
     drawer_hint: FxHashMap<(u64, u64), (usize, BlockCoord)>,
-    /// O(1) verified withdraw hint: `(net_sig, item_fingerprint) -> (slice_idx, coord)` across all backends.
     #[serde(skip)]
     withdraw_hint: FxHashMap<(u64, u64), (usize, BlockCoord)>,
-    /// Monotonically increasing mutation epoch for downstream cache invalidation.
     #[serde(skip)]
     pub storage_epoch: u64,
-    /// Incremental persistence dirty sets (coords/UUIDs modified since last flush).
     #[serde(skip)]
     pub dirty_quantums: FxHashSet<BlockCoord>,
     #[serde(skip)]
     pub dirty_drawers: FxHashSet<BlockCoord>,
     #[serde(skip)]
     pub dirty_cells: FxHashSet<String>,
-    /// Materialized `network_all_items` snapshot cache: `(net_sig, storage_epoch, items)`.
     #[serde(skip)]
     all_items_cache: Option<(u64, u64, Vec<StoredItemStack>)>,
 }
@@ -1458,8 +1332,6 @@ impl StorageRegistry {
         self.all_items_cache = None;
     }
 
-    /// O(1) epoch-cached variant of [`Self::network_all_items`]: returns the cached snapshot
-    /// directly without scanning any storage backends when `storage_epoch` is unchanged.
     pub fn network_all_items_cached(
         &mut self,
         storage_coords_with_modes: &[(BlockCoord, AccessMode)],
@@ -1474,7 +1346,6 @@ impl StorageRegistry {
         &self.all_items_cache.as_ref().unwrap().2
     }
 
-    /// Zero-allocation slice lookup of cell UUIDs accessible through a `CellDrive` or `EnderDrive`.
     #[inline]
     pub fn drive_cell_uuids_ref(&self, coord: &BlockCoord) -> &[String] {
         if let Some(drive) = self.cell_drives.get(coord) {
@@ -1490,13 +1361,10 @@ impl StorageRegistry {
         &[]
     }
 
-    /// Resolves the cell UUIDs accessible through a `CellDrive` or `EnderDrive` at `coord`.
     pub fn drive_cell_uuids(&self, coord: &BlockCoord) -> Vec<String> {
         self.drive_cell_uuids_ref(coord).to_vec()
     }
 
-    /// Aggregates all readable items across the given network storages (respecting
-    /// `AccessMode::allows_output()`, deduplicating coordinates and shared EnderChannel cells).
     pub fn network_all_items(
         &self,
         storage_coords_with_modes: &[(BlockCoord, AccessMode)],
@@ -1591,7 +1459,6 @@ impl StorageRegistry {
         result
     }
 
-    /// Counts distinct item types across readable storages without sorting or cloning keys.
     pub fn count_distinct_item_types(
         &self,
         storage_coords_with_modes: &[(BlockCoord, AccessMode)],
@@ -1654,18 +1521,6 @@ impl StorageRegistry {
         distinct.len()
     }
 
-    /// Deposits `amount` of `key` across the network in strict priority order:
-    /// 1. Matching locked/existing Quantum Storage
-    /// 2. Drawer (`NetworksDrawer`)
-    /// 3. `CellDrive` / `EnderDrive`
-    /// 4. Empty Quantum Storage
-    /// 5. `NetworkCell`
-    /// 6. `SimpleStorageChest`
-    /// 7. `VanillaContainerSnapshot`
-    ///
-    /// Uses a two-pass strategy for `void_excess`: first fills real capacity across all
-    /// priorities so items are never prematurely voided while another storage has room,
-    /// then voids any remaining excess into matching `void_excess`-enabled storages.
     pub fn network_deposit(
         &mut self,
         storage_coords_with_modes: &[(BlockCoord, AccessMode)],
@@ -1683,7 +1538,6 @@ impl StorageRegistry {
         let net_sig = network_storage_sig(storage_coords_with_modes);
         let hint_key = (net_sig, key.fingerprint);
 
-        // Priority 1 Fast Path: O(1) verified QuantumStorage hint
         if !self.quantum_storages.is_empty() {
             if let Some(&(h_idx, h_coord)) = self.quantum_hint.get(&hint_key) {
                 if let Some(&(c, mode)) = storage_coords_with_modes.get(h_idx) {
@@ -1723,7 +1577,6 @@ impl StorageRegistry {
             }
         }
 
-        // Priority 1: matching locked/existing Quantum Storage (real capacity first)
         if !self.quantum_storages.is_empty() {
             for (idx, (coord, mode)) in storage_coords_with_modes.iter().enumerate() {
                 if remaining <= 0 {
@@ -1775,7 +1628,6 @@ impl StorageRegistry {
             }
         }
 
-        // Priority 2: Drawers (O(1) verified hint first, then existing/locked matching slots, then new slots)
         if remaining > 0 && !self.drawers.is_empty() {
             if let Some(&(h_idx, h_coord)) = self.drawer_hint.get(&hint_key) {
                 if let Some(&(c, mode)) = storage_coords_with_modes.get(h_idx) {
@@ -1900,7 +1752,6 @@ impl StorageRegistry {
             }
         }
 
-        // Priority 3: CellDrive / EnderDrive (split-borrowed, zero String clones)
         if remaining > 0 && (!self.cell_drives.is_empty() || !self.ender_drives.is_empty()) {
             let mut visited_cells: FxHashSet<&str> = FxHashSet::default();
             let cell_drives = &self.cell_drives;
@@ -1965,7 +1816,6 @@ impl StorageRegistry {
             }
         }
 
-        // Priority 4: empty unlocked Quantum Storage
         if remaining > 0 && has_empty_quantum {
             if let Some(fc) = first_empty_quantum {
                 if let Some(qs) = self.quantum_storages.get_mut(&fc) {
@@ -2025,7 +1875,6 @@ impl StorageRegistry {
             }
         }
 
-        // Priority 5: NetworkCell
         if remaining > 0 && !self.network_cells.is_empty() {
             for (coord, mode) in storage_coords_with_modes {
                 if remaining <= 0 {
@@ -2044,7 +1893,6 @@ impl StorageRegistry {
             }
         }
 
-        // Priority 6: SimpleStorageChest
         if remaining > 0 && !self.simple_chests.is_empty() {
             for (coord, mode) in storage_coords_with_modes {
                 if remaining <= 0 {
@@ -2063,7 +1911,6 @@ impl StorageRegistry {
             }
         }
 
-        // Priority 7: VanillaContainerSnapshot
         if remaining > 0 && !self.vanilla_containers.is_empty() {
             for (coord, mode) in storage_coords_with_modes {
                 if remaining <= 0 {
@@ -2082,7 +1929,6 @@ impl StorageRegistry {
             }
         }
 
-        // Pass 2: if excess remains and a matching storage has `void_excess` enabled, void remainder.
         if remaining > 0 && has_void_sink {
             return amount;
         }
@@ -2090,8 +1936,6 @@ impl StorageRegistry {
         amount - remaining
     }
 
-    /// Withdraws up to `req.amount` across all readable network storages,
-    /// respecting `AccessMode::allows_output()`. Zero `ItemKey` clones.
     pub fn network_withdraw(
         &mut self,
         storage_coords_with_modes: &[(BlockCoord, AccessMode)],
@@ -2129,7 +1973,6 @@ impl StorageRegistry {
         let has_sc = !simple_chests.is_empty();
         let has_vc = !vanilla_containers.is_empty();
 
-        // O(1) verified withdraw hint fast path (avoids scanning hundreds of unrelated storages)
         if req.match_option == MatchOption::Exact {
             if let Some(&(h_idx, h_coord)) = withdraw_hint.get(&hint_key) {
                 if let Some(&(c, mode)) = storage_coords_with_modes.get(h_idx) {
@@ -2312,8 +2155,6 @@ impl StorageRegistry {
         req.amount - remaining
     }
 
-    /// Counts matching items across all readable network storages,
-    /// respecting `AccessMode::allows_output()`, deduplicating coordinates and shared cells.
     pub fn network_count(
         &self,
         storage_coords_with_modes: &[(BlockCoord, AccessMode)],
@@ -2364,10 +2205,6 @@ impl StorageRegistry {
         total
     }
 }
-
-// ============================================================================
-// Unit Tests
-// ============================================================================
 
 #[cfg(test)]
 mod tests {
@@ -2434,28 +2271,24 @@ mod tests {
 
     #[test]
     fn quantum_storage_void_lock_and_anti_nesting() {
-        let mut qs = QuantumStorageState::for_tier(0); // limit 64
+        let mut qs = QuantumStorageState::for_tier(0);
         let d = diamond();
         let e = emerald();
         let q_item = quantum_item();
 
-        // Anti-nesting blocks Quantum Storage items when enabled
         assert_eq!(qs.deposit(&q_item, 1, MatchOption::Exact, true), 0);
         assert!(qs.is_empty());
 
-        // Deposit up to limit without void_excess
         assert_eq!(qs.deposit(&d, 100, MatchOption::Exact, true), 64);
         assert_eq!(qs.amount, 64);
         assert_eq!(qs.available_space(), 0);
         assert_eq!(qs.deposit(&e, 10, MatchOption::Exact, true), 0);
 
-        // Toggle void_excess: matching excess is accepted & voided, non-matching still rejected
         assert!(qs.toggle_void_excess());
         assert_eq!(qs.deposit(&d, 50, MatchOption::Exact, true), 50);
         assert_eq!(qs.amount, 64);
         assert_eq!(qs.deposit(&e, 50, MatchOption::Exact, true), 0);
 
-        // Lock preserves item binding even at amount 0
         qs.set_locked(true);
         assert_eq!(qs.withdraw(&ItemRequest::new(d.clone(), 64)), 64);
         assert_eq!(qs.amount, 0);
@@ -2463,7 +2296,6 @@ mod tests {
         assert_eq!(qs.deposit(&e, 10, MatchOption::Exact, true), 0);
         assert_eq!(qs.deposit(&d, 10, MatchOption::Exact, true), 10);
 
-        // Unlocking when empty clears item
         assert_eq!(qs.withdraw(&ItemRequest::new(d.clone(), 10)), 10);
         qs.set_locked(false);
         assert_eq!(qs.item, None);
@@ -2499,20 +2331,17 @@ mod tests {
         assert_eq!(drawer.deposit(&diamond(), 300, MatchOption::Exact), 256);
         assert_eq!(drawer.count_of(&diamond(), MatchOption::Exact), 256);
 
-        // Void excess on matching slot
         drawer.void_excess = true;
         assert_eq!(drawer.deposit(&diamond(), 100, MatchOption::Exact), 100);
         assert_eq!(drawer.count_of(&diamond(), MatchOption::Exact), 256);
         drawer.void_excess = false;
 
-        // Lock keeps 0-amount slot and blocks new item types
         drawer.set_locked(true);
         assert_eq!(drawer.withdraw(&ItemRequest::new(diamond(), 256)), 256);
         assert_eq!(drawer.slots.len(), 1);
         assert_eq!(drawer.deposit(&emerald(), 10, MatchOption::Exact), 0);
         assert_eq!(drawer.deposit(&diamond(), 50, MatchOption::Exact), 50);
 
-        // Upgrade tier expands capacity
         assert!(!drawer.upgrade_tier(StorageUnitType::Tiny));
         assert!(drawer.upgrade_tier(StorageUnitType::Mini));
         assert_eq!(drawer.max_each(), 1_024);
@@ -2527,23 +2356,18 @@ mod tests {
         assert_eq!(cell.max_total_amount, 64);
 
         assert_eq!(cell.deposit(&diamond(), 40, MatchOption::Exact), 40);
-        // Second item type rejected until upgraded
         assert_eq!(cell.deposit(&emerald(), 10, MatchOption::Exact), 0);
 
-        // Upgrade max_types with cap
         assert_eq!(cell.upgrade_max_types(2, 64), 2);
         assert_eq!(cell.max_types, 3);
         assert_eq!(cell.max_total_amount, 192);
         assert_eq!(cell.deposit(&emerald(), 64, MatchOption::Exact), 64);
-        // Per-type cap still 64
         assert_eq!(cell.deposit(&emerald(), 10, MatchOption::Exact), 0);
 
-        // Oversized NBT rejected by CellAcceptRules
         let oversized = ItemKey::vanilla("minecraft:written_book")
             .with_nbt(vec![0u8; CELL_MAX_ITEM_NBT_BYTES + 1]);
         assert_eq!(cell.deposit(&oversized, 1, MatchOption::Exact), 0);
 
-        // CellDrive capacity = 10 & whitelist
         let mut drive = CellDriveState::new(Some("owner-1".into()));
         assert!(drive.can_access("owner-1"));
         assert!(!drive.can_access("guest-1"));
@@ -2552,15 +2376,13 @@ mod tests {
         for i in 0..10 {
             assert!(drive.insert_cell(format!("cell-{i}")));
         }
-        assert!(!drive.insert_cell("cell-10")); // max 10
-        assert!(!drive.insert_cell("cell-0")); // duplicate
+        assert!(!drive.insert_cell("cell-10"));
+        assert!(!drive.insert_cell("cell-0"));
 
-        // CellCleaner clears cell
         let cleared = cell.clear();
         assert_eq!(cleared.len(), 2);
         assert!(cell.all_items().is_empty());
 
-        // EnderDrive channel sharing via StorageRegistry
         let mut reg = StorageRegistry::new();
         let mut shared_cell = CellState::new("ender-cell-1", CellTier::T4);
         shared_cell.deposit(&diamond(), 120, MatchOption::Exact);
@@ -2581,7 +2403,6 @@ mod tests {
             EnderDriveState::new(Some("ch-alpha".into()), None),
         );
 
-        // Both EnderDrives see the same channel without double-counting
         let both = vec![
             (ed1.clone(), AccessMode::ReadWrite),
             (ed2.clone(), AccessMode::ReadWrite),
@@ -2590,7 +2411,6 @@ mod tests {
             reg.network_count(&both, &diamond(), MatchOption::Exact),
             120
         );
-        // Depositing via ed1 is visible from ed2
         assert_eq!(
             reg.network_deposit(
                 &[(ed1.clone(), AccessMode::ReadWrite)],
@@ -2612,26 +2432,24 @@ mod tests {
 
     #[test]
     fn converters_transfer_losslessly() {
-        let mut qs = QuantumStorageState::for_tier(1); // 4096
+        let mut qs = QuantumStorageState::for_tier(1);
         qs.deposit(&diamond(), 500, MatchOption::Exact, true);
 
-        let mut cell = CellState::new("c-conv", CellTier::T2); // 256 per type
-        cell.void_excess = true; // Must NOT void items during conversion!
+        let mut cell = CellState::new("c-conv", CellTier::T2);
+        cell.void_excess = true;
 
         let moved = transfer_quantum_to_cell(&mut qs, &mut cell, None);
         assert_eq!(moved, 256);
         assert_eq!(qs.amount, 244);
         assert_eq!(cell.count_of(&diamond(), MatchOption::Exact), 256);
-        assert!(cell.void_excess); // Flag restored
+        assert!(cell.void_excess);
 
-        // Cell -> Drawer lossless
-        let mut drawer = DrawerState::new(StorageUnitType::Tiny); // 256 each
+        let mut drawer = DrawerState::new(StorageUnitType::Tiny);
         let moved2 = transfer_cell_to_drawer(&mut cell, &mut drawer, None, Some(100));
         assert_eq!(moved2, 100);
         assert_eq!(cell.count_of(&diamond(), MatchOption::Exact), 156);
         assert_eq!(drawer.count_of(&diamond(), MatchOption::Exact), 100);
 
-        // CellQuantumConverter: split 156 diamonds into 64-limit quantums -> 64 + 64 + 28
         let quantums = convert_cell_to_quantums(&mut cell, 64, true);
         assert_eq!(quantums.len(), 3);
         let sum: i64 = quantums.iter().map(|q| q.amount).sum();
@@ -2643,7 +2461,6 @@ mod tests {
     fn slotted_storages_respect_max_stack_size() {
         let mut nc = NetworkCellState::new();
         assert_eq!(nc.slots.len(), 54);
-        // Ender pearls stack to 16 -> 35 pearls occupy 3 slots (16, 16, 3)
         assert_eq!(nc.deposit(&pearl(), 35, MatchOption::Exact), 35);
         let occupied: Vec<i64> = nc
             .slots
@@ -2653,7 +2470,6 @@ mod tests {
             .collect();
         assert_eq!(occupied, vec![16, 16, 3]);
 
-        // Unstackable sword (max_stack = 1) occupies 2 separate slots
         let mut sc = SimpleStorageChestState::new();
         assert_eq!(sc.deposit(&sword(), 2, MatchOption::Exact), 2);
         let sword_slots: Vec<i64> = sc.slots.iter().flatten().map(|s| s.amount).collect();
@@ -2676,17 +2492,14 @@ mod tests {
         let c_in_only = coord(8);
         let c_locked = coord(9);
 
-        // 1. Matching Quantum (limit 64, currently 54 -> room 10)
         let mut match_q = QuantumStorageState::for_tier(0);
         match_q.deposit(&diamond(), 54, MatchOption::Exact, true);
         reg.quantum_storages.insert(c_match_q.clone(), match_q);
 
-        // 2. Drawer (Tiny -> 256, currently 246 -> room 10)
         let mut drawer = DrawerState::new(StorageUnitType::Tiny);
         drawer.deposit(&diamond(), 246, MatchOption::Exact);
         reg.drawers.insert(c_drawer.clone(), drawer);
 
-        // 3. CellDrive with 1 cell (T1 -> 64, currently 54 -> room 10)
         let mut cell = CellState::new("c-prio", CellTier::T1);
         cell.deposit(&diamond(), 54, MatchOption::Exact);
         reg.cells.insert("c-prio".into(), cell);
@@ -2694,17 +2507,14 @@ mod tests {
         drive.insert_cell("c-prio");
         reg.cell_drives.insert(c_drive.clone(), drive);
 
-        // 4. Empty Quantum (limit 64 -> room 64)
         reg.quantum_storages
             .insert(c_empty_q.clone(), QuantumStorageState::for_tier(0));
 
-        // 5. NetworkCell & 6. SimpleStorageChest
         reg.network_cells
             .insert(c_ncell.clone(), NetworkCellState::new());
         reg.simple_chests
             .insert(c_schest.clone(), SimpleStorageChestState::new());
 
-        // AccessMode enforcement storages
         let mut out_only_q = QuantumStorageState::for_tier(0);
         out_only_q.deposit(&emerald(), 20, MatchOption::Exact, true);
         reg.quantum_storages.insert(c_out_only.clone(), out_only_q);
@@ -2717,7 +2527,6 @@ mod tests {
         locked_q.deposit(&emerald(), 10, MatchOption::Exact, true);
         reg.quantum_storages.insert(c_locked.clone(), locked_q);
 
-        // Deliberately list empty quantum BEFORE matching quantum to prove priority order!
         let storages = vec![
             (c_schest.clone(), AccessMode::ReadWrite),
             (c_ncell.clone(), AccessMode::ReadWrite),
@@ -2727,13 +2536,6 @@ mod tests {
             (c_match_q.clone(), AccessMode::ReadWrite),
         ];
 
-        // Deposit 100 diamonds:
-        // 10 -> matching quantum (now 64)
-        // 10 -> drawer (now 256)
-        // 10 -> cell drive (now 64)
-        // 64 -> empty quantum (now 64)
-        // 6  -> network cell (now 6)
-        // 0  -> simple chest (still 0)
         assert_eq!(reg.network_deposit(&storages, &diamond(), 100, true), 100);
         assert_eq!(reg.quantum_storages[&c_match_q].amount, 64);
         assert_eq!(
@@ -2754,14 +2556,12 @@ mod tests {
             0
         );
 
-        // AccessMode checks
         let mode_storages = vec![
             (c_out_only.clone(), AccessMode::OutputOnly),
             (c_in_only.clone(), AccessMode::InputOnly),
             (c_locked.clone(), AccessMode::Locked),
         ];
 
-        // Only OutputOnly (20) is readable; InputOnly (15) and Locked (10) are not
         assert_eq!(
             reg.network_count(&mode_storages, &emerald(), MatchOption::Exact),
             20
@@ -2770,7 +2570,6 @@ mod tests {
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].amount, 20);
 
-        // Depositing 10 emeralds goes ONLY to InputOnly (now 25), skipping OutputOnly & Locked
         assert_eq!(
             reg.network_deposit(&mode_storages, &emerald(), 10, true),
             10
@@ -2779,7 +2578,6 @@ mod tests {
         assert_eq!(reg.quantum_storages[&c_out_only].amount, 20);
         assert_eq!(reg.quantum_storages[&c_locked].amount, 10);
 
-        // Withdrawing 50 emeralds takes ONLY the 20 from OutputOnly
         assert_eq!(
             reg.network_withdraw(&mode_storages, &ItemRequest::new(emerald(), 50)),
             20

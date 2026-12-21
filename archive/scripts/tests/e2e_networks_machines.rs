@@ -1,5 +1,3 @@
-//! Module E2E: Pure-Rust NetworksExpansion Machines, Chain Transport, Crafting & Assembly,
-//! Vanilla Chest GUIs (with Pinyin Search & Chat Input), All 18+ Tools, and Commands / Tab Completion.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -45,10 +43,6 @@ use akai::modules::networks::types::{
     MatchOption, NetworkMachineData, NodeType, SortOrder, StoredItemStack, TransferDirection,
     WorkMode,
 };
-
-// ============================================================================
-// Shared Test Doubles for Cargo & Crafting Traits
-// ============================================================================
 
 #[derive(Default)]
 struct TestNetwork {
@@ -348,10 +342,6 @@ fn ow(x: i32, y: i32, z: i32) -> BlockCoord {
     BlockCoord::new("minecraft:overworld", x, y, z)
 }
 
-// ============================================================================
-// 1. Cargo Point & Line Transfers (Basic & Advanced)
-// ============================================================================
-
 #[test]
 fn cargo_point_and_line_transfers_basic_and_advanced() {
     let diamond = ItemKey::vanilla("minecraft:diamond");
@@ -360,7 +350,6 @@ fn cargo_point_and_line_transfers_basic_and_advanced() {
     let cobble = ItemKey::vanilla("minecraft:cobblestone");
     let emerald = ItemKey::vanilla("minecraft:emerald");
 
-    // --- 1a. Import & AdvancedImport ---
     {
         let mut net = TestNetwork::with_power(10_000);
         let mut world = TestWorld::default();
@@ -371,7 +360,6 @@ fn cargo_point_and_line_transfers_basic_and_advanced() {
         assert_eq!(net.amount_of(&diamond), 40);
         assert!(slots[0].is_none());
 
-        // AdvancedImport with Blacklist skips cobblestone, imports iron
         let mut adv_imp =
             NetworkMachineData::new(ow(1, 64, 0), "NTW_ADVANCED_IMPORT", NodeType::AdvancedImport);
         adv_imp.filter_mode = FilterMode::Blacklist;
@@ -387,7 +375,6 @@ fn cargo_point_and_line_transfers_basic_and_advanced() {
         assert_eq!(adv_slots[0].as_ref().unwrap().amount, 32);
     }
 
-    // --- 1b. Export & AdvancedExport ---
     {
         let mut net = TestNetwork::with_power(10_000);
         net.seed(gold.clone(), 500);
@@ -411,7 +398,6 @@ fn cargo_point_and_line_transfers_basic_and_advanced() {
         assert_eq!(net.amount_of(&iron), 200 - 64);
     }
 
-    // --- 1c. Pusher, MorePusher (2 templates), BestPusher (9 templates) ---
     {
         let mut net = TestNetwork::with_power(10_000);
         let mut world = TestWorld::default();
@@ -438,7 +424,7 @@ fn cargo_point_and_line_transfers_basic_and_advanced() {
         more_pusher.template_items = items.iter().cloned().map(Some).collect();
         assert_eq!(PusherConfig::from_machine(&more_pusher).max_templates, 2);
         let s2 = tick_pusher(&mut more_pusher, &mut net, &mut world);
-        assert_eq!(s2.items_pushed, 36 + 64); // 36 remaining of wool_0 + 64 of wool_1
+        assert_eq!(s2.items_pushed, 36 + 64);
 
         let mut best_pusher =
             NetworkMachineData::new(ow(0, 64, 0), "NTW_BEST_PUSHER", NodeType::Pusher);
@@ -449,7 +435,6 @@ fn cargo_point_and_line_transfers_basic_and_advanced() {
         assert!(s3.items_pushed >= 7 * 64);
     }
 
-    // --- 1d. Grabber, Whitelisted/Blacklisted Grabber, SmartGrabber ---
     {
         let mut net = TestNetwork::with_power(10_000);
         let mut world = TestWorld::default();
@@ -463,7 +448,6 @@ fn cargo_point_and_line_transfers_basic_and_advanced() {
             ],
         );
 
-        // Whitelisted grabber pulls ONLY diamonds
         let mut wl = NetworkMachineData::new(
             ow(0, 64, 0),
             "NTW_WHITELISTED_GRABBER",
@@ -478,7 +462,6 @@ fn cargo_point_and_line_transfers_basic_and_advanced() {
         assert_eq!(net.amount_of(&diamond), 50);
         assert_eq!(net.amount_of(&cobble), 0);
 
-        // Blacklisted grabber skips cobble, grabs emerald (capped at 64)
         let mut bl = NetworkMachineData::new(ow(0, 64, 0), "NTW_GRABBER", NodeType::Grabber);
         bl.facing = Facing::East;
         bl.filter_mode = FilterMode::Blacklist;
@@ -487,29 +470,25 @@ fn cargo_point_and_line_transfers_basic_and_advanced() {
         assert_eq!(st_bl.items_grabbed, 64);
         assert_eq!(net.amount_of(&emerald), 64);
 
-        // SmartGrabber pulls across all slots in a single tick up to ADVANCED_TRANSFER_LIMIT
         let mut smart =
             NetworkMachineData::new(ow(0, 64, 0), "NTW_SMART_GRABBER", NodeType::SmartGrabber);
         smart.facing = Facing::East;
         smart.custom_amount = ADVANCED_TRANSFER_LIMIT as i32;
         let st_smart = tick_smart_grabber(&mut smart, &mut net, &mut world);
-        assert_eq!(st_smart.items_grabbed, 236); // remaining 136 emeralds + 100 cobble in one tick
+        assert_eq!(st_smart.items_grabbed, 236);
         assert_eq!(net.amount_of(&emerald), 200);
         assert_eq!(net.amount_of(&cobble), 100);
     }
 
-    // --- 1e. LineTransfer (32 blocks), LineTransferPlus (64 blocks + power cost), AdvancedTransfer custom amount ---
     {
         let mut net = TestNetwork::with_power(PLUS_TRANSFER_DEFAULT_POWER * 2);
         net.seed(iron.clone(), 10_000);
         let mut world = TestWorld::default();
 
-        // Line of 64 containers east of origin (1..=64)
         for d in 1..=64 {
             world.add_container(ow(d, 64, 0), vec![]);
         }
 
-        // Standard LineTransfer stops at distance 32
         let mut line32 =
             NetworkMachineData::new(ow(0, 64, 0), "NTW_LINE_TRANSFER", NodeType::LineTransfer);
         line32.facing = Facing::East;
@@ -522,7 +501,6 @@ fn cargo_point_and_line_transfers_basic_and_advanced() {
         assert_eq!(world.container_amount(&ow(32, 64, 0), &iron), 64);
         assert_eq!(world.container_amount(&ow(33, 64, 0), &iron), 0);
 
-        // LineTransferPlus reaches distance 64 and consumes PLUS_TRANSFER_DEFAULT_POWER
         let mut line64 = NetworkMachineData::new(
             ow(0, 64, 0),
             "NTW_LINE_TRANSFER_PLUS",
@@ -537,14 +515,12 @@ fn cargo_point_and_line_transfers_basic_and_advanced() {
         assert_eq!(st64.power_used, PLUS_TRANSFER_DEFAULT_POWER);
         assert_eq!(world.container_amount(&ow(64, 64, 0), &iron), 64);
 
-        // Starving LineTransferPlus of power halts transfer cleanly
         net.power = 100;
         let st_no_power =
             tick_bidirectional_transfer(&mut line64, &mut state64, &mut net, &mut world);
         assert!(st_no_power.is_idle());
         assert_eq!(net.power, 100);
 
-        // AdvancedTransfer with custom_amount = 512 (> 64)
         let mut adv_t = NetworkMachineData::new(
             ow(0, 65, 0),
             "NTW_ADVANCED_TRANSFER",
@@ -562,7 +538,6 @@ fn cargo_point_and_line_transfers_basic_and_advanced() {
         assert_eq!(world.container_amount(&ow(1, 65, 0), &iron), 512);
     }
 
-    // --- 1f. Purger & AdvancedPurger ---
     {
         let mut net = TestNetwork::with_power(10_000);
         net.seed(cobble.clone(), 500);
@@ -573,9 +548,8 @@ fn cargo_point_and_line_transfers_basic_and_advanced() {
         purger.template_items = vec![Some(cobble.clone())];
         purger.extra = serde_json::json!({ "keep_amount": 450 });
         let st_p = tick_purger(&mut purger, &mut net);
-        assert_eq!(st_p.items_purged, 50); // capped by keep_amount (500 - 450)
+        assert_eq!(st_p.items_purged, 50);
         assert_eq!(net.amount_of(&cobble), 450);
-        // Next tick purges 0 because keep_amount threshold is met
         assert_eq!(tick_purger(&mut purger, &mut net).items_purged, 0);
 
         let mut adv_purger = NetworkMachineData::new(
@@ -586,12 +560,11 @@ fn cargo_point_and_line_transfers_basic_and_advanced() {
         adv_purger.template_items = vec![Some(iron.clone()), Some(gold.clone())];
         adv_purger.extra = serde_json::json!({ "keep_amount": 50, "max_purge_amount": 100 });
         let st_ap = tick_advanced_purger(&mut adv_purger, &mut net);
-        assert_eq!(st_ap.items_purged, 200); // 100 iron + 100 gold
+        assert_eq!(st_ap.items_purged, 200);
         assert_eq!(net.amount_of(&iron), 200);
         assert_eq!(net.amount_of(&gold), 100);
     }
 
-    // --- 1g. Vacuum & AdvancedVacuum ---
     {
         let mut net = TestNetwork::with_power(10_000);
         let mut world = TestWorld::default();
@@ -599,14 +572,12 @@ fn cargo_point_and_line_transfers_basic_and_advanced() {
         world.drops.push((ow(4, 64, 0), StoredItemStack::new(emerald.clone(), 8)));
         world.drops.push((ow(4, 64, 0), StoredItemStack::new(cobble.clone(), 64)));
 
-        // Basic Vacuum (radius 2) grabs diamond at dist 2, leaves items at dist 4
         let mut vac = NetworkMachineData::new(ow(0, 64, 0), "NTW_VACUUM", NodeType::Vacuum);
         let st_v = tick_vacuum(&mut vac, &mut net, &mut world);
         assert_eq!(st_v.items_vacuumed, 12);
         assert_eq!(net.amount_of(&diamond), 12);
         assert_eq!(net.amount_of(&emerald), 0);
 
-        // AdvancedVacuum (radius 5) with Blacklist on cobble grabs emerald at dist 4, leaves cobble
         let mut adv_vac = NetworkMachineData::new(
             ow(0, 64, 0),
             "NTW_ADVANCED_VACUUM",
@@ -621,7 +592,6 @@ fn cargo_point_and_line_transfers_basic_and_advanced() {
         assert_eq!(net.amount_of(&cobble), 0);
     }
 
-    // --- 1h. GreedyBlock & AdvancedGreedyBlock ---
     {
         let mut net = TestNetwork::with_power(10_000);
         net.seed(diamond.clone(), 1000);
@@ -647,7 +617,6 @@ fn cargo_point_and_line_transfers_basic_and_advanced() {
         assert_eq!(adv_buf.as_ref().unwrap().amount, 300);
     }
 
-    // --- 1i. ControlX & ControlV ---
     {
         let mut net = TestNetwork::with_power(CONTROL_REQUIRED_POWER * 4);
         let mut world = TestWorld::default();
@@ -655,7 +624,6 @@ fn cargo_point_and_line_transfers_basic_and_advanced() {
         let front = ow(1, 64, 0);
         world.placed_blocks.insert(front.clone(), stone.clone());
 
-        // ControlX cuts stone in front into network
         let mut cx = NetworkMachineData::new(ow(0, 64, 0), "NTW_CONTROL_X", NodeType::Cutter);
         cx.facing = Facing::East;
         let st_x = tick_control_x(&mut cx, &mut net, &mut world);
@@ -664,7 +632,6 @@ fn cargo_point_and_line_transfers_basic_and_advanced() {
         assert_eq!(net.amount_of(&stone), 1);
         assert!(!world.placed_blocks.contains_key(&front));
 
-        // ControlV pastes stone back from network in front
         let mut cv = NetworkMachineData::new(ow(0, 64, 0), "NTW_CONTROL_V", NodeType::Paster);
         cv.facing = Facing::East;
         cv.template_items = vec![Some(stone.clone())];
@@ -674,14 +641,12 @@ fn cargo_point_and_line_transfers_basic_and_advanced() {
         assert_eq!(net.amount_of(&stone), 0);
         assert_eq!(world.placed_blocks.get(&front), Some(&stone));
 
-        // ControlV rollback when target is obstructed: item stays in network!
         net.seed(stone.clone(), 1);
         let st_v_obs = tick_control_v(&mut cv, &mut net, &mut world);
         assert_eq!(st_v_obs.items_pushed, 0);
         assert_eq!(net.amount_of(&stone), 1);
     }
 
-    // --- 1j. Offsetter ---
     {
         let mut world = TestWorld::default();
         let origin = ow(10, 64, 10);
@@ -704,7 +669,6 @@ fn cargo_point_and_line_transfers_basic_and_advanced() {
         assert_eq!(world.container_amount(&ow(9, 64, 10), &diamond), 10);
     }
 
-    // --- 1k. DueMachine ---
     {
         let mut due = DueMachineState {
             lanes: vec![DueLane {
@@ -717,18 +681,15 @@ fn cargo_point_and_line_transfers_basic_and_advanced() {
             tick_counter: 0,
             last_triggered: false,
         };
-        // Tick 1 (counter=0 % 2 == 0): triggers and moves exact due amount (10)
         let st1 = tick_due_machine(&mut due);
         assert_eq!(st1.items_pushed, 10);
         assert!(due.last_triggered);
         assert_eq!(due.lanes[0].input.as_ref().unwrap().amount, 15);
         assert_eq!(due.lanes[0].output.as_ref().unwrap().amount, 10);
-        // Tick 2 (counter=1 % 2 != 0): interval 2 not yet due
         let st2 = tick_due_machine(&mut due);
         assert_eq!(st2.items_pushed, 0);
         assert!(!due.last_triggered);
 
-        // Network-integrated DueMachine flushes output into the target container in front
         let mut net = TestNetwork::with_power(1000);
         let mut world = TestWorld::default();
         let out_chest = ow(1, 64, 0);
@@ -742,11 +703,9 @@ fn cargo_point_and_line_transfers_basic_and_advanced() {
         assert_eq!(world.container_amount(&out_chest, &iron), 20);
     }
 
-    // Verify LineTraversalRule SkipNonContainers vs StopOnNonContainer
     {
         let mut world = TestWorld::default();
         world.add_container(ow(1, 70, 0), vec![]);
-        // gap at x=2
         world.add_container(ow(3, 70, 0), vec![]);
         let stop_targets = akai::modules::networks::cargo::collect_line_targets(
             &ow(0, 70, 0),
@@ -767,16 +726,11 @@ fn cargo_point_and_line_transfers_basic_and_advanced() {
     }
 }
 
-// ============================================================================
-// 2. Chain Transport Framework (Modes, Range, Expansion Modules, Cache & Sleep)
-// ============================================================================
-
 #[test]
 fn chain_transport_framework_modes_and_range() {
     let iron = ItemKey::vanilla("minecraft:iron_ingot");
     let gold = ItemKey::vanilla("minecraft:gold_ingot");
 
-    // --- 2a. Kind mapping, Distance modules & Max distance cap, Expansion modules (3 -> 6 -> 9) ---
     assert_eq!(
         ChainMachineKind::from_node_type(NodeType::ChainGrabber),
         Some(ChainMachineKind::Grabber)
@@ -792,7 +746,7 @@ fn chain_transport_framework_modes_and_range() {
     assert!(ChainMachineKind::Transceiver.does_push() && ChainMachineKind::Transceiver.does_grab());
 
     let mut engine = ChainTransportEngine::new(ow(0, 64, 0), ChainMachineKind::Pusher, Facing::East);
-    assert_eq!(engine.effective_range(), CHAIN_DEFAULT_BASE_DISTANCE); // 16
+    assert_eq!(engine.effective_range(), CHAIN_DEFAULT_BASE_DISTANCE);
     assert_eq!(engine.effective_template_slots(), 3);
 
     engine.distance_modules = 1;
@@ -800,8 +754,8 @@ fn chain_transport_framework_modes_and_range() {
     engine.distance_modules = 2;
     assert_eq!(engine.effective_range(), 48);
     engine.distance_modules = 3;
-    assert_eq!(engine.effective_range(), CHAIN_DEFAULT_MAX_DISTANCE); // 64
-    engine.distance_modules = 99; // capped
+    assert_eq!(engine.effective_range(), CHAIN_DEFAULT_MAX_DISTANCE);
+    engine.distance_modules = 99;
     assert_eq!(engine.effective_range(), CHAIN_DEFAULT_MAX_DISTANCE);
     assert!(engine.is_in_range(&ow(64, 64, 0)));
     assert!(!engine.is_in_range(&ow(65, 64, 0)));
@@ -811,10 +765,9 @@ fn chain_transport_framework_modes_and_range() {
     assert_eq!(engine.effective_template_slots(), 6);
     engine.expansion_modules = 2;
     assert_eq!(engine.effective_template_slots(), 9);
-    engine.expansion_modules = 10; // capped at 9
+    engine.expansion_modules = 10;
     assert_eq!(engine.effective_template_slots(), 9);
 
-    // --- 2b. WorkMode::RoundRobin ---
     {
         let mut net = TestNetwork::with_power(10_000);
         net.seed(iron.clone(), 1_000);
@@ -840,7 +793,6 @@ fn chain_transport_framework_modes_and_range() {
         assert_eq!(world.container_amount(&c3, &iron), 16);
     }
 
-    // --- 2c. WorkMode::Priority (fills first container before spilling to second) ---
     {
         let mut net = TestNetwork::with_power(10_000);
         net.seed(iron.clone(), 16);
@@ -863,11 +815,10 @@ fn chain_transport_framework_modes_and_range() {
 
         net.seed(iron.clone(), 20);
         prio.tick(2, &mut net, &mut world);
-        assert_eq!(world.container_amount(&c1, &iron), 20); // filled to cap
-        assert_eq!(world.container_amount(&c2, &iron), 16); // spilled remainder to c2
+        assert_eq!(world.container_amount(&c1, &iron), 20);
+        assert_eq!(world.container_amount(&c2, &iron), 16);
     }
 
-    // --- 2d. WorkMode::Balanced (pushes to least-filled target first) ---
     {
         let mut net = TestNetwork::with_power(10_000);
         net.seed(iron.clone(), 31);
@@ -885,11 +836,10 @@ fn chain_transport_framework_modes_and_range() {
         bal.per_target_limit = 30;
 
         bal.tick(1, &mut net, &mut world);
-        assert_eq!(world.container_amount(&light, &iron), 26); // least-filled gets 15 + 1 remainder
-        assert_eq!(world.container_amount(&heavy, &iron), 115); // heavier gets 15
+        assert_eq!(world.container_amount(&light, &iron), 26);
+        assert_eq!(world.container_amount(&heavy, &iron), 115);
     }
 
-    // --- 2e. ChainGrabber & ChainTransceiver (simultaneous grab + push) ---
     {
         let mut net = TestNetwork::with_power(10_000);
         net.seed(gold.clone(), 64);
@@ -905,7 +855,6 @@ fn chain_transport_framework_modes_and_range() {
         assert_eq!(st_g.items_grabbed, 32);
         assert_eq!(net.amount_of(&iron), 32);
 
-        // Transceiver grabs iron from c2 and pushes gold into c2
         let c2 = ow(3, 64, 0);
         world.add_container(c2.clone(), vec![StoredItemStack::new(iron.clone(), 20)]);
         let mut xcvr =
@@ -917,7 +866,6 @@ fn chain_transport_framework_modes_and_range() {
         assert!(st_x.items_pushed > 0 && st_x.items_grabbed > 0);
     }
 
-    // --- 2f. Cache TTL & Idle Sleep ---
     {
         let mut net = TestNetwork::with_power(10_000);
         let mut world = TestWorld::default();
@@ -927,7 +875,6 @@ fn chain_transport_framework_modes_and_range() {
         idle_eng.idle_sleep_ttl_ticks = 200;
         idle_eng.max_empty_scans = 3;
 
-        // 3 consecutive empty scans across cache TTL boundaries trigger idle sleep
         assert!(!idle_eng.is_sleeping(1));
         idle_eng.tick(1, &mut net, &mut world);
         idle_eng.tick(41, &mut net, &mut world);
@@ -935,7 +882,6 @@ fn chain_transport_framework_modes_and_range() {
         assert!(idle_eng.is_sleeping(90));
         assert!(!idle_eng.is_sleeping(285));
 
-        // Explicit cache invalidation wakes immediately and refreshes targets
         world.add_container(ow(1, 64, 0), vec![StoredItemStack::new(iron.clone(), 5)]);
         idle_eng.invalidate_cache();
         assert!(!idle_eng.is_sleeping(90));
@@ -943,10 +889,6 @@ fn chain_transport_framework_modes_and_range() {
         assert_eq!(idle_eng.cached_targets(), &[ow(1, 64, 0)]);
     }
 }
-
-// ============================================================================
-// 3. Crafting, Blueprints, AutoCrafter Atomic Rollback, Assembly & Utilities
-// ============================================================================
 
 #[test]
 fn crafting_blueprints_autocrafter_and_assembly() {
@@ -957,7 +899,6 @@ fn crafting_blueprints_autocrafter_and_assembly() {
     let iron = ItemKey::vanilla("minecraft:iron_ingot");
     let redstone = ItemKey::vanilla("minecraft:redstone");
 
-    // --- 3a. Shaped & Shapeless recipe matching ---
     let mut stick_grid: [Option<ItemKey>; 9] = Default::default();
     stick_grid[0] = Some(planks.clone());
     stick_grid[3] = Some(planks.clone());
@@ -967,7 +908,6 @@ fn crafting_blueprints_autocrafter_and_assembly() {
     assert_eq!(matched_shaped.output.key, stick);
     assert_eq!(matched_shaped.output.amount, 4);
 
-    // Custom shapeless recipe: diamond + redstone -> energized crystal
     let crystal = ItemKey::custom(
         "minecraft:amethyst_shard",
         "NTW_TEST_CRYSTAL",
@@ -988,7 +928,6 @@ fn crafting_blueprints_autocrafter_and_assembly() {
     assert_eq!(matched_shapeless.output.key, crystal);
     assert_eq!(matched_shapeless.output.amount, 2);
 
-    // --- 3b. BlueprintEncoder & Decoder round-trip ---
     let bp = encode_blueprint(CraftType::CraftingTable, &shapeless_grid, &registry)
         .expect("blueprint encoding should succeed");
     let (decoded_grid, decoded_out) = decode_blueprint(&bp);
@@ -1017,11 +956,9 @@ fn crafting_blueprints_autocrafter_and_assembly() {
         "encoding without power must fail"
     );
 
-    // --- 3c. AutoCrafter & AdvancedAutoCrafter + ATOMIC ROLLBACK (0 items lost!) ---
     {
         let mut net = TestNetwork::with_power(10_000);
         net.seed(diamond.clone(), 10);
-        // Intentionally 0 redstone -> missing 1 ingredient!
         let mut basic = AutoCrafterState::basic(100, false).with_blueprint(bp.clone());
         let outcome = tick_auto_crafter(&mut basic, &mut net);
         assert!(matches!(outcome, AutoCraftOutcome::MissingIngredients(_)));
@@ -1032,7 +969,6 @@ fn crafting_blueprints_autocrafter_and_assembly() {
         );
         assert_eq!(net.power, 10_000, "no power lost on missing ingredients");
 
-        // Also test mid-withdrawal failure rollback: diamond withdraws, then redstone fails -> diamond restored!
         net.seed(redstone.clone(), 10);
         net.fail_withdraw_for = Some(redstone.clone());
         let outcome_fail = tick_auto_crafter(&mut basic, &mut net);
@@ -1045,7 +981,6 @@ fn crafting_blueprints_autocrafter_and_assembly() {
         assert_eq!(net.amount_of(&redstone), 10);
         net.fail_withdraw_for = None;
 
-        // Now allow withdrawal -> Basic crafts 1 batch (2 crystals)
         let ok_basic = tick_auto_crafter(&mut basic, &mut net);
         assert_eq!(
             ok_basic,
@@ -1057,7 +992,6 @@ fn crafting_blueprints_autocrafter_and_assembly() {
         );
         assert_eq!(net.amount_of(&crystal), 2);
 
-        // AdvancedAutoCrafter crafts multi-batch up to blueprint_stack_count & craft_limit
         let mut adv = AutoCrafterState::advanced(50, false, 4, 100).with_blueprint(bp.clone());
         let ok_adv = tick_auto_crafter(&mut adv, &mut net);
         assert_eq!(
@@ -1073,28 +1007,23 @@ fn crafting_blueprints_autocrafter_and_assembly() {
         assert_eq!(net.amount_of(&redstone), 5);
     }
 
-    // --- 3d. AssemblyWorkshop / Drive / Monitor: OverclockCore, SmartCore, batch_fetch, StockTarget, ExactBatch ---
     {
         let mut net = TestNetwork::with_power(100_000);
         net.seed(planks.clone(), 200);
-        // Deliberately omit diamond so crystal blueprint is blocked, testing SmartCore skip!
 
         let mut drive = AssemblyDriveState::new("drive-alpha");
         drive.name = Some("Alpha Line".to_string());
-        drive.overclock_cores = 2; // 2^2 = 4x speed multiplier
+        drive.overclock_cores = 2;
         assert_eq!(drive.speed_multiplier(), 4);
         drive.smart_core = true;
         drive.batch_fetch = true;
 
-        // Card 1: blocked blueprint (missing diamond/redstone)
         let blocked_card = AssemblyCardData::new("card-blocked", CraftLimit::Unlimited)
             .with_blueprint(bp.clone())
             .unwrap();
-        // Card 2: StockTarget(16) sticks (4 sticks/batch -> needs 4 batches = 8 planks)
         let stock_card = AssemblyCardData::new("card-stock", CraftLimit::StockTarget(16))
             .with_blueprint(bp_powered.clone())
             .unwrap();
-        // Card 3: ExactBatch(8) sticks (2 batches = 4 planks)
         let exact_card = AssemblyCardData::new("card-exact", CraftLimit::ExactBatch(8))
             .with_blueprint(bp_powered.clone())
             .unwrap();
@@ -1109,7 +1038,6 @@ fn crafting_blueprints_autocrafter_and_assembly() {
         let reports = workshop.tick_all_drives(&mut net);
         assert_eq!(reports.len(), 1);
         assert!(reports[0].active);
-        // SmartCore skipped blocked crystal blueprint and still crafted sticks!
         assert!(!reports[0].shortages.is_empty());
         assert!(net.amount_of(&stick) >= 16);
 
@@ -1121,7 +1049,6 @@ fn crafting_blueprints_autocrafter_and_assembly() {
         assert!(!snap.shortages.is_empty());
     }
 
-    // --- 3e. StorageUnitUpgradeTable ---
     {
         let drawer = DrawerData {
             drawer_id: 42,
@@ -1143,12 +1070,10 @@ fn crafting_blueprints_autocrafter_and_assembly() {
         assert!(upgraded.void_excess);
         assert_eq!(upgraded.stored_items, drawer.stored_items);
 
-        // Wrong material rejected
         let mut bad_grid: [Option<ItemKey>; 9] = std::array::from_fn(|_| Some(diamond.clone()));
         bad_grid[4] = grid[4].clone();
         assert!(upgrade_storage_unit(&drawer, &bad_grid).is_err());
 
-        // Super tier cannot upgrade further
         let max_drawer = DrawerData {
             tier: DrawerTier::Super,
             ..drawer
@@ -1156,7 +1081,6 @@ fn crafting_blueprints_autocrafter_and_assembly() {
         assert!(upgrade_storage_unit(&max_drawer, &grid).is_err());
     }
 
-    // --- 3f. FacingPresetter ---
     {
         let mut machine_item = ItemKey::custom(
             "minecraft:dispenser",
@@ -1174,7 +1098,6 @@ fn crafting_blueprints_autocrafter_and_assembly() {
         assert_eq!(read_facing_preset(&machine_item), Some(FacingPreset::Auto));
     }
 
-    // --- 3g. ItemDifferenter ---
     {
         let a = ItemKey::custom(
             "minecraft:diamond",
@@ -1208,17 +1131,12 @@ fn crafting_blueprints_autocrafter_and_assembly() {
     }
 }
 
-// ============================================================================
-// 4. Vanilla Chest GUIs: Grid, Pinyin Search, Crafting Grid, Storage/Cargo/Guide & Chat Input
-// ============================================================================
-
 #[test]
 fn vanilla_chest_gui_grid_search_pinyin_and_crafting() {
     let controller = ow(0, 64, 0);
     let player = 0xAA01_BB02u128;
     let search = GridSearchEngine::new(true);
 
-    // --- 4a. Pinyin & Substring Search ---
     let cn_diamond = ItemKey::custom("minecraft:diamond", "CN_DIAMOND", Some("§b钻石".to_string()));
     let cn_iron = ItemKey::custom("minecraft:iron_ingot", "CN_IRON", Some("§f铁锭".to_string()));
     let en_emerald = ItemKey::vanilla("minecraft:emerald");
@@ -1232,7 +1150,6 @@ fn vanilla_chest_gui_grid_search_pinyin_and_crafting() {
     assert!(search.matches(&en_emerald, "emer"));
     assert!(!search.matches(&cn_iron, "zuanshi"));
 
-    // --- 4b. NetworkGrid & NewStyleGrid pagination & sorting ---
     let mut big_items = Vec::new();
     big_items.push(StoredItemStack::new(cn_diamond.clone(), 500));
     big_items.push(StoredItemStack::new(cn_iron.clone(), 1200));
@@ -1261,24 +1178,20 @@ fn vanilla_chest_gui_grid_search_pinyin_and_crafting() {
     assert_eq!(view_p0.rows, 6);
     assert_eq!(view_p0.slot_count(), 54);
     assert!(view_p0.title.contains("高级网络网格"));
-    // Highest amount item (cn_iron = 1200) is first under AmountDesc
     assert_eq!(
         view_p0.slots[0].as_ref().unwrap().item_key.as_ref(),
         Some(&cn_iron)
     );
 
-    // Click NextPage (slot 53), SortToggle (slot 47), SearchFilter (slot 46), and Chat Input flow
     let mut sessions = GuiSessionManager::new();
     sessions.open_session(player, grid_kind);
     sessions.set_rendered_view(player, view_p0);
 
-    // Left-click slot 0 withdraws 1 item; ShiftLeft withdraws stack
     let act_w1 = sessions.handle_click(player, 0, ClickType::Left, false);
     assert!(matches!(act_w1, GuiAction::WithdrawItem { amount: 1, .. }));
     let act_w64 = sessions.handle_click(player, 0, ClickType::ShiftLeft, false);
     assert!(matches!(act_w64, GuiAction::WithdrawItem { amount: 64, .. }));
 
-    // NextPage advances page 0 -> 1
     assert_eq!(
         sessions.handle_click(player, 53, ClickType::Left, false),
         GuiAction::RefreshView
@@ -1289,7 +1202,6 @@ fn vanilla_chest_gui_grid_search_pinyin_and_crafting() {
         panic!("expected NetworkGrid");
     }
 
-    // SearchFilter click triggers PendingChatInput::GridSearch, then chat "zs" filters to 钻石
     let prompt_act = sessions.handle_click(player, 46, ClickType::Left, false);
     assert!(matches!(
         prompt_act,
@@ -1313,7 +1225,6 @@ fn vanilla_chest_gui_grid_search_pinyin_and_crafting() {
         other => panic!("unexpected chat result: {other:?}"),
     }
 
-    // CustomAmount chat input validation (valid vs out-of-range)
     let cur_view = render_network_grid(&sessions.get_session(player).unwrap().kind, &grid_snap, &search);
     sessions.set_rendered_view(player, cur_view);
     assert!(matches!(
@@ -1336,7 +1247,6 @@ fn vanilla_chest_gui_grid_search_pinyin_and_crafting() {
         ChatInputResult::UpdatedCustomAmount { amount: 128, .. }
     ));
 
-    // --- 4c. NetworkCraftingGrid & SmartCraftingGrid 3x3 crafting + auto-pull ---
     let planks = ItemKey::vanilla("minecraft:oak_planks");
     let stick = ItemKey::vanilla("minecraft:stick");
     let mut craft_slots: [Option<ItemKey>; 9] = Default::default();
@@ -1361,7 +1271,6 @@ fn vanilla_chest_gui_grid_search_pinyin_and_crafting() {
     sessions.open_session(player, craft_kind);
     sessions.set_rendered_view(player, craft_view);
 
-    // Click CraftX1 (slot 5) & CraftX64 (slot 6) & ToggleSmartMode (slot 8)
     assert!(matches!(
         sessions.handle_click(player, 5, ClickType::Left, false),
         GuiAction::CraftItem { times: 1, .. }
@@ -1375,7 +1284,6 @@ fn vanilla_chest_gui_grid_search_pinyin_and_crafting() {
         GuiAction::RefreshView
     );
 
-    // SmartCraftingGrid auto-pulls ingredients from network
     let smart_grid = SmartCraftingGrid::new(RecipeRegistry::with_vanilla_defaults());
     let mut craft_net = TestNetwork::with_power(1_000);
     craft_net.seed(planks.clone(), 10);
@@ -1386,7 +1294,6 @@ fn vanilla_chest_gui_grid_search_pinyin_and_crafting() {
     assert_eq!(crafted.amount, 12);
     assert_eq!(craft_net.amount_of(&planks), 4);
 
-    // --- 4d. QuantumStorage (27-slot), Drawer (54-slot), CellDrive/EnderDrive (27-slot), Cargo (54-slot), FlowViewer (54-slot), ExpansionGuide (54-slot) ---
     let q_coord = ow(5, 64, 5);
     let q_view = render_quantum_storage(&QuantumStorageSnapshot {
         coord: q_coord.clone(),
@@ -1455,7 +1362,6 @@ fn vanilla_chest_gui_grid_search_pinyin_and_crafting() {
     assert_eq!(cd_view.slot_count(), 27);
     sessions.open_session(player, GuiKind::EnderDrive { coord: cd_coord.clone() });
     sessions.set_rendered_view(player, cd_view.clone());
-    // Click EnderChannel (slot 4) -> chat input updates channel name
     assert!(matches!(
         sessions.handle_click(player, 4, ClickType::Left, false),
         GuiAction::PromptChatInput {
@@ -1467,7 +1373,6 @@ fn vanilla_chest_gui_grid_search_pinyin_and_crafting() {
         sessions.handle_chat_input(player, "nether-hub").unwrap(),
         ChatInputResult::UpdatedChannelName { channel, .. } if channel == "nether-hub"
     ));
-    // Re-render EnderDrive view, then click CellSlot (slot 10) -> opens CellBrowser
     sessions.set_rendered_view(player, cd_view);
     assert_eq!(
         sessions.handle_click(player, 10, ClickType::Left, false),
@@ -1530,10 +1435,6 @@ fn vanilla_chest_gui_grid_search_pinyin_and_crafting() {
     );
 }
 
-// ============================================================================
-// 5. All Tools End-to-End
-// ============================================================================
-
 #[test]
 fn all_tools_end_to_end() {
     let player = 0xDEAD_BEEFu128;
@@ -1551,14 +1452,12 @@ fn all_tools_end_to_end() {
         highlight_enabled: false,
     };
 
-    // 1. NetworkProbe
     let mut ctx = ToolInteractionContext::new(player, ow(1, 64, 0));
     ctx.network_stats = Some(stats.clone());
     let probe_res = handle_tool_use(ToolKind::NetworkProbe, &ToolData::None, &ctx);
     assert!(probe_res.success);
     assert_eq!(probe_res.messages[0].i18n_key, "networks.tool.probe_report");
 
-    // 2. NetworkCrayon (toggles particle highlight on/off)
     let crayon_on = handle_tool_use(ToolKind::NetworkCrayon, &ToolData::None, &ctx);
     assert!(crayon_on.success);
     assert!(matches!(
@@ -1566,7 +1465,6 @@ fn all_tools_end_to_end() {
         [ToolEffect::ToggleParticleHighlight { controller, enabled: true }] if controller == &ctrl_coord
     ));
 
-    // 3. NetworkConfigurator (sneak-copy from pusher A, paste onto pusher B)
     let mut pusher_a = NetworkMachineData::new(ow(2, 64, 0), "NTW_PUSHER", NodeType::Pusher);
     pusher_a.facing = Facing::South;
     pusher_a.filter_mode = FilterMode::Blacklist;
@@ -1596,7 +1494,6 @@ fn all_tools_end_to_end() {
         other => panic!("expected UpdateMachine, got {other:?}"),
     }
 
-    // 4. WirelessConfigurator (select transmitter -> bind receiver)
     let tx = NetworkMachineData::new(
         ow(10, 64, 0),
         "NTW_WIRELESS_TRANSMITTER",
@@ -1623,7 +1520,6 @@ fn all_tools_end_to_end() {
             if transmitter == &ow(10, 64, 0) && receiver == &ow(50, 64, 0)
     ));
 
-    // 5. NetworkRemote Tiers 1..=4 (range & cross-dim enforcement)
     let grid_machine = NetworkMachineData::new(ow(0, 64, 5), "NTW_GRID", NodeType::Grid);
     let mut bind_ctx = ToolInteractionContext::new(player, ow(0, 64, 6));
     bind_ctx.sneaking = true;
@@ -1633,7 +1529,6 @@ fn all_tools_end_to_end() {
     assert!(bound.success);
     let remote_data = bound.updated_tool_data.unwrap();
 
-    // Tier 1 (150m): ok at 100m, rejected at 200m
     let ok_100 = handle_tool_use(
         ToolKind::NetworkRemote { tier: 1 },
         &remote_data,
@@ -1647,7 +1542,6 @@ fn all_tools_end_to_end() {
     );
     assert!(!fail_200.success);
 
-    // Tier 2 (500m): ok at 400m, rejected at 600m
     assert!(
         handle_tool_use(
             ToolKind::NetworkRemote { tier: 2 },
@@ -1665,7 +1559,6 @@ fn all_tools_end_to_end() {
         .success
     );
 
-    // Tier 3 (unlimited same-dim, no cross-dim)
     assert!(
         handle_tool_use(
             ToolKind::NetworkRemote { tier: 3 },
@@ -1678,7 +1571,6 @@ fn all_tools_end_to_end() {
         ToolInteractionContext::new(player, BlockCoord::new("minecraft:the_nether", 0, 64, 0));
     assert!(!handle_tool_use(ToolKind::NetworkRemote { tier: 3 }, &remote_data, &nether_ctx).success);
 
-    // Tier 4 (unlimited cross-dim)
     let t4_cross = handle_tool_use(ToolKind::NetworkRemote { tier: 4 }, &remote_data, &nether_ctx);
     assert!(t4_cross.success);
     assert!(matches!(
@@ -1686,7 +1578,6 @@ fn all_tools_end_to_end() {
         ToolEffect::OpenRemoteGrid { .. }
     ));
 
-    // 6. NetworkRake
     let mut rake_ctx = ToolInteractionContext::new(player, ow(2, 64, 1));
     rake_ctx.target_machine = Some(pusher_a.clone());
     let rake_res = handle_tool_use(ToolKind::NetworkRake, &ToolData::None, &rake_ctx);
@@ -1696,12 +1587,10 @@ fn all_tools_end_to_end() {
         ToolEffect::HarvestNetworkBlock { .. }
     ));
 
-    // 7. NetworkAdminDebugger (OP vs non-OP)
     assert!(!handle_tool_use(ToolKind::NetworkAdminDebugger, &ToolData::None, &rake_ctx).success);
     rake_ctx.is_op = true;
     assert!(handle_tool_use(ToolKind::NetworkAdminDebugger, &ToolData::None, &rake_ctx).success);
 
-    // 8. CargoNodeQuickTool
     let mut cq_copy_ctx = ToolInteractionContext::new(player, ow(2, 64, 1));
     cq_copy_ctx.sneaking = true;
     cq_copy_ctx.target_machine = Some(pusher_a.clone());
@@ -1714,7 +1603,6 @@ fn all_tools_end_to_end() {
     let cq_pasted = handle_tool_use(ToolKind::CargoNodeQuickTool, &cq_data, &cq_paste_ctx);
     assert!(cq_pasted.success);
 
-    // 9. ItemMover (extract & deposit)
     let mut im_extract = ToolInteractionContext::new(player, ow(4, 64, 1));
     im_extract.sneaking = true;
     im_extract.target_coord = Some(ow(4, 64, 0));
@@ -1739,7 +1627,6 @@ fn all_tools_end_to_end() {
         ToolEffect::DepositToStorage { .. }
     ));
 
-    // 10. ChainBrush & ChainConfigurator
     let mut brush_ctx1 = ToolInteractionContext::new(player, ow(0, 64, 0));
     brush_ctx1.target_coord = Some(ow(10, 64, 0));
     let b1 = handle_tool_use(ToolKind::ChainBrush, &ToolData::None, &brush_ctx1);
@@ -1762,7 +1649,6 @@ fn all_tools_end_to_end() {
             if machine_coord == &ow(1, 64, 0) && targets == &vec![ow(10, 64, 0), ow(12, 64, 0)]
     ));
 
-    // 11. ChannelConfigurator (EnderDrive channel copy/paste)
     let mut ender_src =
         NetworkMachineData::new(ow(20, 64, 0), "NTW_EXPANSION_ENDER_DRIVE", NodeType::EnderDrive);
     ender_src.extra = serde_json::json!({ "channel_id": "vault-7" });
@@ -1787,7 +1673,6 @@ fn all_tools_end_to_end() {
             if coord == &ow(21, 64, 0) && channel_id == "vault-7"
     ));
 
-    // 12. ContainerFiller
     let mut cf_set = ToolInteractionContext::new(player, ow(0, 64, 0));
     cf_set.sneaking = true;
     cf_set.secondary_item = Some(StoredItemStack::new(
@@ -1808,7 +1693,6 @@ fn all_tools_end_to_end() {
         ToolEffect::FillContainerFromNetwork { amount: 64, .. }
     ));
 
-    // 13. CollectRune (bind to controller, toggle off, toggle on)
     let mut cr_bind = ToolInteractionContext::new(player, ow(0, 64, 1));
     cr_bind.sneaking = true;
     cr_bind.target_machine = Some(NetworkMachineData::new(
@@ -1831,13 +1715,8 @@ fn all_tools_end_to_end() {
     assert_eq!(collect_rune_target(&cr_off), None);
 }
 
-// ============================================================================
-// 6. Commands & Tab Completion
-// ============================================================================
-
 #[test]
 fn commands_and_tab_completion() {
-    // --- 6a. Root aliases & `/akai networks` parsing ---
     assert_eq!(NETWORKS_COMMAND_ALIASES, &["networks", "ntw", "netex"]);
     assert_eq!(parse_command_line("/networks").unwrap(), NetworksCommand::Help);
     assert_eq!(parse_command_line("/ntw help").unwrap(), NetworksCommand::Help);
@@ -1883,7 +1762,6 @@ fn commands_and_tab_completion() {
         NetworksCommand::Reload
     );
 
-    // --- 6b. Execution for player vs OP across all subcommands ---
     let base_ctx = CommandContext {
         sender_uuid: Some(0x1234u128),
         sender_name: "Alice".to_string(),
@@ -1927,7 +1805,6 @@ fn commands_and_tab_completion() {
         }),
     };
 
-    // Player-accessible commands succeed
     assert!(execute_command(NetworksCommand::Help, &base_ctx).success);
     let guide_out = execute_command(NetworksCommand::Guide, &base_ctx);
     assert!(guide_out.success);
@@ -1939,7 +1816,6 @@ fn commands_and_tab_completion() {
         execute_command(NetworksCommand::Storage(StorageSubcommand::Info), &base_ctx).success
     );
 
-    // Admin commands denied for non-OP
     for admin_cmd in [
         NetworksCommand::Give {
             item_id: "NTW_CONTROLLER".to_string(),
@@ -1956,7 +1832,6 @@ fn commands_and_tab_completion() {
         assert!(!denied.success);
     }
 
-    // Admin commands succeed for OP and emit actions
     let op_ctx = CommandContext {
         is_op: true,
         ..base_ctx
@@ -1999,7 +1874,6 @@ fn commands_and_tab_completion() {
     assert!(rel_ok.success);
     assert_eq!(rel_ok.actions, vec![CommandAction::ReloadConfig]);
 
-    // --- 6c. Tab completion suggestions ---
     let player_subs = suggest_subcommands("", false);
     assert_eq!(player_subs.len(), PLAYER_SUBCOMMANDS.len());
     assert!(!player_subs.contains(&"give"));

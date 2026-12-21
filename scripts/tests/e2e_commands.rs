@@ -1,4 +1,3 @@
-//! Module E2E: Commands, Custom `ask_server` Brigadier Arguments (`/home h`), Tab Completion & Admin Feedback.
 
 use std::fs;
 use std::path::PathBuf;
@@ -81,7 +80,6 @@ fn custom_arguments_complete_home_h_warps_and_syncmatica_ids() {
         PermissionLevel::Gamemasters,
     );
 
-    // Regression: setting home `h` and typing `/home h` completes `h` & `house` (never Bob's `hideout`)
     let sug_h: Vec<String> = home_arg.suggest(Some(&alice_sender), "h").into_iter().map(|s| s.text).collect();
     assert_eq!(sug_h, vec!["h", "house"]);
 
@@ -92,7 +90,6 @@ fn custom_arguments_complete_home_h_warps_and_syncmatica_ids() {
     assert_eq!(sug_all.len(), 3);
     assert!(!sug_all.contains(&"hideout".to_string()));
 
-    // Public warps vs ownership-filtered managed warps
     let all_warps: Vec<String> = warp_arg.suggest(Some(&alice_sender), "").into_iter().map(|s| s.text).collect();
     assert_eq!(all_warps, vec!["hub", "market"]);
 
@@ -102,14 +99,12 @@ fn custom_arguments_complete_home_h_warps_and_syncmatica_ids() {
     let op_warps: Vec<String> = managed_warp_arg.suggest(Some(&op_sender), "").into_iter().map(|s| s.text).collect();
     assert_eq!(op_warps, vec!["hub", "market"]);
 
-    // Parse & Syncmatica ID argument
     assert_eq!(home_arg.parse("h"), Ok("h".to_string()));
     assert!(home_arg.parse("").is_err());
     let sync = Arc::new(SyncmaticaModule::new());
     let sync_arg = SyncmaticaIdArgument::new(sync);
     assert!(sync_arg.suggest(Some(&op_sender), "").is_empty());
 
-    // collect_command_args extracts CommandArgumentValue::Custom
     let host = FakeHost::new();
     let inv = CommandInvocation::new(
         vec!["home".to_string()],

@@ -1,42 +1,4 @@
 #!/usr/bin/env python3
-"""
-Akai NetworksExpansion Pure Survival Mode Live E2E Harness —
-Horizon 26.3 + Akai Native Server + Fabric 26.3 + `minecraft-mod-mcp`.
-
-Zero Shortcuts / 100% Pure Survival Verification:
-  - Starts with a completely EMPTY `networks.db` (zero pre-seeded blocks or storages).
-  - Builds a flat 41x41 smooth stone platform at y=63 (`x in -20..20, z in -20..20`)
-    with a vanilla `minecraft:crafting_table` at `(0, 64, -4)` and 5 labeled supply
-    chests containing ONLY pure vanilla `minecraft:*` raw materials.
-  - Puts the test player in Survival mode (`gamemode survival`) and deops them
-    (`deop`) before gameplay starts. NEVER uses `/networks give` or `/networks craft`.
-  - Phase 1: Crafts `NTW_CRAFTING_TABLE` in Survival inside the vanilla 3x3
-    `CraftingScreen` (4 `oak_planks` + 5 `emerald`), verifies inventory NBT, and
-    places it at `(2, 64, -4)` in Survival, asserting SQLite `ne_blocks`.
-  - Phase 2: Exhaustive workbench pagination & anti-freeze test across ALL pages
-    (`1..N`), clicking recipe slots (46, 47, 48, 50, 51, 52), CLEAR (38),
-    NEXT_PAGE (53), PREV_PAGE (45), and CLOSE (49).
-  - Phase 3: Pure Survival crafting of complete platform components from vanilla
-    ingredients via real GUI clicks across `NTW_CRAFTING_TABLE`,
-    `NTW_EXPANSION_WORKBENCH`, and `NTW_QUANTUM_WORKBENCH` (testing pagination and
-    anti-freeze on both upgraded workbenches too).
-  - Phase 4: Assembles the complete working Network platform in Survival connected
-    to `NTW_CONTROLLER` at `(0, 64, 0)` via `NTW_BRIDGE` spine, opens and clicks
-    every machine GUI & button, tests live Grabber->Network->Pusher item flow,
-    tests Survival tools (`NTW_PROBE`, `NTW_EXPANSION_INFO_TOOL`, `NTW_REMOTE`),
-    tests breaking a placed Networks block in Survival, restarts `horizon-server`
-    for 100% SQLite persistence, audits logs for zero errors/panics, and emits a
-    JSON + console report.
-
-Usage:
-  python3 scripts/e2e/networks_survival_mcp_e2e.py --self-test
-  python3 scripts/e2e/networks_survival_mcp_e2e.py \\
-      --bin-dir /tmp/horizon-bin/horizon-linux-x86_64 \\
-      --server-sdk /tmp/horizon-server-sdk \\
-      --resources-dir /tmp/akai-resources-26.3 \\
-      --java /tmp/jdk25/bin/java \\
-      --headless-xvfb
-"""
 
 from __future__ import annotations
 
@@ -65,8 +27,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-import akai_live_e2e  # noqa: E402
-from akai_fabric_mcp_e2e import (  # noqa: E402
+import akai_live_e2e
+from akai_fabric_mcp_e2e import (
     CheckResult,
     LiveHorizonServer,
     McpModClient,
@@ -74,7 +36,7 @@ from akai_fabric_mcp_e2e import (  # noqa: E402
     launch_fabric_mcp_client,
     pick_free_port,
 )
-from networks_mcp_e2e import (  # noqa: E402
+from networks_mcp_e2e import (
     ensure_networks_fabric_mods,
     has_networks_status_on,
     prepare_networks_client_profile,
@@ -82,22 +44,16 @@ from networks_mcp_e2e import (  # noqa: E402
     verify_sqlite_snapshots_match,
 )
 
-# ---------------------------------------------------------------------------
-# Deterministic GUI Slot Coordinates (1280x720, guiScale=2)
-# ---------------------------------------------------------------------------
-
 WINDOW_WIDTH = 1280
 WINDOW_HEIGHT = 720
 GUI_SCALE = 2
 
-# 54-slot GenericContainerScreen (leftPos=232, topPos=69 -> scaled 464, 138)
 CHEST54_LEFT_PX = 464
 CHEST54_TOP_PX = 138
 CHEST54_SLOT0_X = 496
 CHEST54_SLOT0_Y = 190
 SLOT_PITCH_PX = 36
 
-# Workbench 54-slot indices (matching networks/workbench_gui.rs)
 WB_INFO_BADGE_SLOT = 4
 WB_MATRIX_SLOTS: tuple[int, ...] = (10, 11, 12, 19, 20, 21, 28, 29, 30)
 WB_OUTPUT_SLOT = 23
@@ -109,7 +65,6 @@ WB_RECIPE_SLOTS: tuple[int, ...] = (46, 47, 48, 50, 51, 52)
 WB_CLOSE_SLOT = 49
 WB_NEXT_PAGE_SLOT = 53
 
-# Vanilla 3x3 CraftingScreen (176x166, leftPos=232, topPos=97 -> scaled 464, 194)
 CRAFTING_LEFT_PX = 464
 CRAFTING_TOP_PX = 194
 CRAFTING_GRID00_X = 540
@@ -120,49 +75,35 @@ CRAFTING_INV00_Y = 378
 CRAFTING_HOTBAR0_X = 496
 CRAFTING_HOTBAR_Y = 494
 
-
 def slot_xy_54(slot_index: int) -> tuple[int, int]:
-    """Pixel center (x, y) for container slot 0..53 in a 54-slot GenericContainerScreen."""
     if not (0 <= slot_index <= 53):
         raise ValueError(f"54-slot index out of range: {slot_index}")
     row, col = divmod(slot_index, 9)
     return (CHEST54_SLOT0_X + col * SLOT_PITCH_PX, CHEST54_SLOT0_Y + row * SLOT_PITCH_PX)
 
-
 def crafting_grid_xy(row: int, col: int) -> tuple[int, int]:
-    """Pixel center (x, y) for 3x3 grid cell (row 0..2, col 0..2) in vanilla CraftingScreen."""
     if not (0 <= row <= 2 and 0 <= col <= 2):
         raise ValueError(f"3x3 grid cell out of range: ({row}, {col})")
     return (CRAFTING_GRID00_X + col * SLOT_PITCH_PX, CRAFTING_GRID00_Y + row * SLOT_PITCH_PX)
 
-
 def crafting_hotbar_xy(col: int) -> tuple[int, int]:
-    """Pixel center (x, y) for player hotbar slot 0..8 inside vanilla CraftingScreen."""
     if not (0 <= col <= 8):
         raise ValueError(f"hotbar col out of range: {col}")
     return (CRAFTING_HOTBAR0_X + col * SLOT_PITCH_PX, CRAFTING_HOTBAR_Y)
 
-
 def crafting_inv_xy(row: int, col: int) -> tuple[int, int]:
-    """Pixel center (x, y) for player main inventory (row 0..2, col 0..8) in CraftingScreen."""
     if not (0 <= row <= 2 and 0 <= col <= 8):
         raise ValueError(f"main inv cell out of range: ({row}, {col})")
     return (CRAFTING_INV00_X + col * SLOT_PITCH_PX, CRAFTING_INV00_Y + row * SLOT_PITCH_PX)
 
-
-# Precomputed named workbench coordinates (verified in --self-test)
-WB_PREV_PAGE_XY = slot_xy_54(WB_PREV_PAGE_SLOT)      # (496, 370)
-WB_CLOSE_XY = slot_xy_54(WB_CLOSE_SLOT)              # (640, 370)
-WB_NEXT_PAGE_XY = slot_xy_54(WB_NEXT_PAGE_SLOT)      # (784, 370)
-WB_OUTPUT_XY = slot_xy_54(WB_OUTPUT_SLOT)            # (676, 262)
-WB_CRAFT_X1_XY = slot_xy_54(WB_CRAFT_X1_SLOT)        # (676, 298)
-WB_CRAFT_X64_XY = slot_xy_54(WB_CRAFT_X64_SLOT)      # (712, 298)
-WB_CLEAR_XY = slot_xy_54(WB_CLEAR_SLOT)              # (568, 334)
+WB_PREV_PAGE_XY = slot_xy_54(WB_PREV_PAGE_SLOT)
+WB_CLOSE_XY = slot_xy_54(WB_CLOSE_SLOT)
+WB_NEXT_PAGE_XY = slot_xy_54(WB_NEXT_PAGE_SLOT)
+WB_OUTPUT_XY = slot_xy_54(WB_OUTPUT_SLOT)
+WB_CRAFT_X1_XY = slot_xy_54(WB_CRAFT_X1_SLOT)
+WB_CRAFT_X64_XY = slot_xy_54(WB_CRAFT_X64_SLOT)
+WB_CLEAR_XY = slot_xy_54(WB_CLEAR_SLOT)
 WB_RECIPE_XYS: tuple[tuple[int, int], ...] = tuple(slot_xy_54(s) for s in WB_RECIPE_SLOTS)
-
-# ---------------------------------------------------------------------------
-# Platform Coordinates & Supply Chest Specification (41x41 Blueprint)
-# ---------------------------------------------------------------------------
 
 PLATFORM_Y = 63
 MACHINE_Y = 64
@@ -172,7 +113,6 @@ EXPANSION_WORKBENCH_POS = (6, 64, -10)
 QUANTUM_WORKBENCH_POS = (8, 64, -10)
 CONTROLLER_POS = (0, 64, 0)
 
-# Supply chests containing ONLY pure vanilla minecraft:* raw materials
 SUPPLY_CHESTS: list[tuple[tuple[int, int, int], str, list[tuple[str, int]]]] = [
     (
         (4, 64, -15),
@@ -243,9 +183,7 @@ SUPPLY_CHESTS: list[tuple[tuple[int, int, int], str, list[tuple[str, int]]]] = [
     ),
 ]
 
-# Phase 3 complete Survival crafting targets (pure vanilla -> full platform)
 PHASE3_CRAFT_TARGETS: list[tuple[str, int]] = [
-    # Base materials
     ("NTW_SYNTHETIC_EMERALD_SHARD", 1),
     ("NTW_OPTIC_GLASS", 1),
     ("NTW_OPTIC_CABLE", 1),
@@ -253,25 +191,20 @@ PHASE3_CRAFT_TARGETS: list[tuple[str, int]] = [
     ("NTW_SHRINKING_BASE", 1),
     ("NTW_SIMPLE_NANOBOTS", 1),
     ("NTW_AI_CORE", 1),
-    # Core network blocks
     ("NTW_CONTROLLER", 1),
     ("NTW_BRIDGE", 24),
     ("NTW_MONITOR", 1),
     ("NTW_GRID", 1),
     ("NTW_CRAFTING_GRID", 1),
     ("NTW_CELL", 1),
-    # Upgraded workbenches
     ("NTW_EXPANSION_WORKBENCH", 1),
     ("NTW_QUANTUM_WORKBENCH", 1),
-    # Quantum storages (crafted inside NTW_QUANTUM_WORKBENCH)
     ("NTW_QUANTUM_STORAGE_0", 1),
     ("NTW_QUANTUM_STORAGE_1", 1),
-    # Expansion blocks (crafted inside NTW_EXPANSION_WORKBENCH)
     ("NTW_EXPANSION_GRID_NEW_STYLE", 1),
     ("NTW_EXPANSION_CARGO_STORAGE_UNIT_1", 1),
     ("NTW_EXPANSION_CELL_DRIVE", 1),
     ("NTW_EXPANSION_ITEM_FLOW_VIEWER", 1),
-    # Logistics, power, wireless & auto-crafting
     ("NTW_IMPORT", 1),
     ("NTW_EXPORT", 1),
     ("NTW_GRABBER", 1),
@@ -284,63 +217,49 @@ PHASE3_CRAFT_TARGETS: list[tuple[str, int]] = [
     ("NTW_NETWORK_WIRELESS_RECEIVER", 1),
     ("NTW_RECIPE_ENCODER", 1),
     ("NTW_AUTO_CRAFTER", 1),
-    # Survival tools
     ("NTW_PROBE", 1),
     ("NTW_CONFIGURATOR", 1),
     ("NTW_REMOTE", 1),
     ("NTW_EXPANSION_INFO_TOOL", 1),
 ]
 
-# Phase 4 Survival placement plan (connected to NTW_CONTROLLER at (0, 64, 0) via bridges)
-# Every coordinate is 6-adjacent to the controller/bridge spine except the isolated wireless receiver.
 PLATFORM_BRIDGE_SPINE: list[tuple[int, int, int]] = [
-    # North spine -> grids & flow viewer
     (0, 64, -1), (0, 64, -2), (0, 64, -3), (0, 64, -4), (0, 64, -5),
     (-1, 64, -5), (-2, 64, -5), (-3, 64, -5), (-4, 64, -5),
-    # West spine -> quantum storage, drawer, cell, cell drive
     (-1, 64, 0), (-2, 64, 0), (-3, 64, 0), (-4, 64, 0), (-5, 64, 0), (-6, 64, 0),
-    # East spine -> import, grabber, export, pusher, trash
     (1, 64, 0), (2, 64, 0), (3, 64, 0), (4, 64, 0), (5, 64, 0),
-    # South spine -> power, wireless transmitter, encoder, auto crafter
     (0, 64, 1), (0, 64, 2), (0, 64, 3), (0, 64, 4),
 ]
 
 PLATFORM_MACHINE_PLACEMENTS: list[tuple[str, tuple[int, int, int]]] = [
     ("NTW_CONTROLLER", (0, 64, 0)),
     ("NTW_POWER_DISPLAY", (-1, 64, 1)),
-    # Grid & management wing (north branch z=-5)
     ("NTW_GRID", (-2, 64, -6)),
     ("NTW_CRAFTING_GRID", (-3, 64, -6)),
     ("NTW_EXPANSION_GRID_NEW_STYLE", (-4, 64, -6)),
     ("NTW_EXPANSION_ITEM_FLOW_VIEWER", (-2, 64, -4)),
     ("NTW_MONITOR", (-4, 64, -4)),
-    # Storage wing (west spine z=0)
     ("NTW_QUANTUM_STORAGE_0", (-3, 64, -1)),
     ("NTW_QUANTUM_STORAGE_1", (-6, 64, -1)),
     ("NTW_EXPANSION_CARGO_STORAGE_UNIT_1", (-3, 64, 1)),
     ("NTW_CELL", (-4, 64, 1)),
     ("NTW_EXPANSION_CELL_DRIVE", (-6, 64, 1)),
-    # Logistics wing (east spine z=0)
     ("NTW_IMPORT", (1, 64, -1)),
     ("NTW_GRABBER", (3, 64, -1)),
     ("NTW_EXPORT", (4, 64, -1)),
     ("NTW_PUSHER", (5, 64, -1)),
     ("NTW_TRASH", (3, 64, 1)),
-    # Power, wireless & automation wing (south spine x=0)
     ("NTW_CAPACITOR_1", (1, 64, 1)),
     ("NTW_POWER_OUTLET_1", (1, 64, 2)),
     ("NTW_NETWORK_WIRELESS_TRANSMITTER", (1, 64, 3)),
     ("NTW_RECIPE_ENCODER", (-1, 64, 3)),
     ("NTW_AUTO_CRAFTER", (-1, 64, 4)),
-    # Isolated wireless receiver island
     ("NTW_NETWORK_WIRELESS_RECEIVER", (2, 64, 18)),
 ]
 
-# Grabber source chest & Pusher destination chest (north of Grabber/Pusher at z=-2)
 GRABBER_SOURCE_CHEST_POS = (3, 64, -2)
 PUSHER_DEST_CHEST_POS = (5, 64, -2)
 
-# Machine GUI interactive button click checklists (slot indices per machine)
 MACHINE_GUI_BUTTONS: dict[str, list[tuple[str, int]]] = {
     "NTW_QUANTUM_STORAGE_1": [
         ("quick_deposit", 11),
@@ -403,12 +322,6 @@ MACHINE_GUI_BUTTONS: dict[str, list[tuple[str, int]]] = {
     ],
 }
 
-
-# ---------------------------------------------------------------------------
-# Dynamic Recipe Catalog & Pure-Survival Craft Planner (from networks/items.rs)
-# ---------------------------------------------------------------------------
-
-
 @dataclass(frozen=True)
 class RecipeEntry:
     recipe_id: str
@@ -417,7 +330,6 @@ class RecipeEntry:
     craft_type: str
     ingredients: dict[str, int]
 
-
 @dataclass(frozen=True)
 class CraftStep:
     craft_type: str
@@ -425,16 +337,11 @@ class CraftStep:
     output_id: str
     times: int
     produces: int
-    page_index: int        # 0-based page
-    slot_in_page: int      # 0..5 index into WB_RECIPE_SLOTS
+    page_index: int
+    slot_in_page: int
     ingredients_total: dict[str, int]
 
-
 def load_networks_recipes(akai_src: Path) -> list[RecipeEntry]:
-    """
-    Parses `networks/items.rs` `static RECIPES` using the exact same ID naming
-    and deduplication logic as `workbench_gui::build_full_recipe_registry`.
-    """
     items_rs = akai_src / "networks" / "items.rs"
     text = items_rs.read_text(encoding="utf-8")
     m = re.search(r"static RECIPES:\s*&\[NetworkRecipeDef\]\s*=\s*&\[", text)
@@ -470,15 +377,10 @@ def load_networks_recipes(akai_src: Path) -> list[RecipeEntry]:
         )
     return entries
 
-
 def workbench_recipe_pages(
     entries: list[RecipeEntry],
     craft_type: str,
 ) -> tuple[list[RecipeEntry], int, dict[str, tuple[int, int]]]:
-    """
-    Returns `(sorted_recipes, total_pages, locator_by_recipe_id)` matching
-    `workbench_gui::recipes_for_workbench` (sorted by `recipe.id`, 6 per page).
-    """
     filtered = sorted(
         (r for r in entries if r.craft_type == craft_type),
         key=lambda r: r.recipe_id,
@@ -489,16 +391,10 @@ def workbench_recipe_pages(
         locator[rec.recipe_id] = divmod(i, len(WB_RECIPE_SLOTS))
     return filtered, total_pages, locator
 
-
 def build_survival_craft_plan(
     entries: list[RecipeEntry],
     targets: list[tuple[str, int]],
 ) -> tuple[list[CraftStep], dict[str, int]]:
-    """
-    Computes a deterministic bottom-up Survival crafting plan for `targets`
-    resolving every dependency down to pure vanilla `minecraft:*` items.
-    Returns `(craft_steps, total_vanilla_materials)`.
-    """
     by_output: dict[str, list[RecipeEntry]] = {}
     for rec in entries:
         by_output.setdefault(rec.output_id, []).append(rec)
@@ -567,25 +463,13 @@ def build_survival_craft_plan(
         if item_id not in base_materials:
             inv[item_id] -= qty
 
-    # Verify zero non-vanilla items leaked into raw_needed
     non_vanilla = [k for k in raw_needed if not k.startswith("minecraft:")]
     if non_vanilla:
         raise RuntimeError(f"Non-vanilla raw materials required: {non_vanilla}")
 
     return steps, dict(sorted(raw_needed.items()))
 
-
-# ---------------------------------------------------------------------------
-# Platform Setup & Inventory / World / SQLite Inspection Helpers
-# ---------------------------------------------------------------------------
-
-
 def build_platform_setup_commands() -> list[str]:
-    """
-    Builds the clean 41x41 smooth stone Survival platform at y=63
-    (`x in -20..20, z in -20..20`), border, sea lanterns, vanilla crafting table
-    at (0, 64, -4), and 5 pure-vanilla supply chests.
-    """
     cmds: list[str] = [
         "gamerule advance_time false",
         "gamerule advance_weather false",
@@ -594,16 +478,12 @@ def build_platform_setup_commands() -> list[str]:
         "time set 6000",
         "weather clear",
         "forceload add -32 -32 32 32",
-        # Clear air volume above platform
         "fill -20 64 -20 20 72 20 minecraft:air",
-        # Main 41x41 smooth stone deck at y=63
         "fill -20 63 -20 20 63 20 minecraft:smooth_stone",
-        # Polished deepslate perimeter frame
         "fill -20 63 -20 20 63 -20 minecraft:polished_deepslate",
         "fill -20 63 20 20 63 20 minecraft:polished_deepslate",
         "fill -20 63 -20 -20 63 20 minecraft:polished_deepslate",
         "fill 20 63 -20 20 63 20 minecraft:polished_deepslate",
-        # Sea lantern grid lighting every 8 blocks
         "setblock -16 63 -16 minecraft:sea_lantern",
         "setblock -8 63 -16 minecraft:sea_lantern",
         "setblock 0 63 -16 minecraft:sea_lantern",
@@ -618,11 +498,9 @@ def build_platform_setup_commands() -> list[str]:
         "setblock 0 63 16 minecraft:sea_lantern",
         "setblock 8 63 16 minecraft:sea_lantern",
         "setblock 16 63 16 minecraft:sea_lantern",
-        # Vanilla crafting table for Phase 1 pure Survival craft of NTW_CRAFTING_TABLE
         f"setblock {VANILLA_CRAFTING_TABLE_POS[0]} {VANILLA_CRAFTING_TABLE_POS[1]} {VANILLA_CRAFTING_TABLE_POS[2]} minecraft:crafting_table",
         "setworldspawn 0 64 -2",
     ]
-    # Pure vanilla supply chests
     for (cx, cy, cz), _label, items in SUPPLY_CHESTS:
         cmds.append(f"setblock {cx} {cy} {cz} minecraft:chest[facing=south]")
         for slot_i, (mat, count) in enumerate(items):
@@ -631,13 +509,11 @@ def build_platform_setup_commands() -> list[str]:
             cmds.append(f"item replace block {cx} {cy} {cz} container.{slot_i} with {mat} {count}")
     return cmds
 
-
 def aim_angles_for_target(
     player_pos: tuple[float, float, float],
     target_xyz: tuple[float, float, float],
     eye_height: float = 1.62,
 ) -> tuple[float, float]:
-    """Computes Minecraft (yaw, pitch) in degrees from player_pos to target_xyz."""
     dx = target_xyz[0] - player_pos[0]
     dy = target_xyz[1] - (player_pos[1] + eye_height)
     dz = target_xyz[2] - player_pos[2]
@@ -646,9 +522,7 @@ def aim_angles_for_target(
     pitch = math.degrees(-math.atan2(dy, horiz))
     return (round(yaw, 2), round(pitch, 2))
 
-
 def _split_snbt_compounds(inv_nbt: str) -> list[str]:
-    """Splits top-level `{...}` compound entries from an SNBT list string."""
     start = inv_nbt.find("[")
     s = inv_nbt[start:] if start != -1 else inv_nbt
     entries: list[str] = []
@@ -681,14 +555,7 @@ def _split_snbt_compounds(inv_nbt: str) -> list[str]:
                     cur_start = -1
     return entries
 
-
 def parse_inventory_counts(inv_nbt: str) -> tuple[dict[str, int], dict[str, int]]:
-    """
-    Parses `data get entity <player> Inventory` SNBT output into:
-      - `vanilla_counts`: `{ "minecraft:oak_planks": total, ... }`
-      - `custom_counts`:  `{ "NTW_CRAFTING_TABLE": total, ... }`
-    Works with MC 26.x SNBT (`count: 4`, `id: "minecraft:..."`, `akai_network_item: "NTW_..."`).
-    """
     vanilla_counts: dict[str, int] = {}
     custom_counts: dict[str, int] = {}
     if not inv_nbt or "Found no elements" in inv_nbt:
@@ -710,9 +577,7 @@ def parse_inventory_counts(inv_nbt: str) -> tuple[dict[str, int], dict[str, int]
             vanilla_counts[vid] = vanilla_counts.get(vid, 0) + cnt
     return vanilla_counts, custom_counts
 
-
 def find_item_any_slot(inv_nbt: str, custom_id: str) -> int | None:
-    """Finds any inventory slot (0..35, preferring hotbar 0..8) holding `akai_network_item: "<custom_id>"`."""
     fallback: int | None = None
     for chunk in _split_snbt_compounds(inv_nbt):
         m_slot = re.search(r'\bSlot:\s*(\d+)b', chunk)
@@ -725,17 +590,13 @@ def find_item_any_slot(inv_nbt: str, custom_id: str) -> int | None:
                 fallback = slot_num
     return fallback
 
-
 def find_item_hotbar_slot(inv_nbt: str, custom_id: str) -> int | None:
-    """Finds the 0..8 hotbar slot index holding `akai_network_item: "<custom_id>"`."""
     slot = find_item_any_slot(inv_nbt, custom_id)
     if slot is not None and 0 <= slot <= 8:
         return slot
     return None
 
-
 def query_ne_blocks(world_dir: Path) -> list[dict[str, Any]]:
-    """Reads all rows from `world/networks.db` -> `ne_blocks`."""
     db_path = world_dir / "networks.db"
     if not db_path.is_file():
         return []
@@ -759,14 +620,7 @@ def query_ne_blocks(world_dir: Path) -> list[dict[str, Any]]:
     finally:
         con.close()
 
-
 def audit_logs(server_log: str, client_log: str) -> tuple[bool, dict[str, int]]:
-    """
-    Audits server and client logs for fatal conditions:
-      - 0 panics
-      - 0 `open_menu failed`
-      - 0 `Unknown or incomplete command`
-    """
     counts = {
         "server_panics": len(re.findall(r"\bpanic(?:ked)?\b", server_log, re.IGNORECASE)),
         "open_menu_failed": server_log.count("open_menu failed"),
@@ -776,17 +630,7 @@ def audit_logs(server_log: str, client_log: str) -> tuple[bool, dict[str, int]]:
     ok = all(v == 0 for v in counts.values())
     return ok, counts
 
-
-# ---------------------------------------------------------------------------
-# GUI Click & Verification Driver
-# ---------------------------------------------------------------------------
-
-
 class SurvivalGuiDriver:
-    """
-    Drives deterministic 1280x720 guiScale=2 clicks via X11 (`xdotool`) with
-    `McpModClient` fallback, and verifies screen/log/inventory effects.
-    """
 
     def __init__(
         self,
@@ -832,11 +676,6 @@ class SurvivalGuiDriver:
         time.sleep(pause)
 
     def ensure_item_in_hotbar(self, custom_id: str) -> int | None:
-        """
-        Locates `custom_id` in the player's Survival inventory. If it is in main
-        inventory (slots 9..35), opens Survival Inventory (E), hovers the slot,
-        and presses '1' (vanilla hotbar swap) to move it into hotbar slot 0.
-        """
         _, _, inv_raw = self.get_inventory()
         slot = find_item_any_slot(inv_raw, custom_id)
         if slot is None:
@@ -929,7 +768,6 @@ class SurvivalGuiDriver:
                 time.sleep(0.25)
 
     def _has_gui_panel_pixels(self) -> tuple[bool, str]:
-        """Checks Xvfb frame for Minecraft container GUI panel border (#C6C6C6) around center."""
         if not (self.x11.display and shutil.which("ffmpeg")):
             return False, "no_x11_ffmpeg"
         tmp_raw = self.screenshots_dir / "_probe_frame.rgb"
@@ -949,8 +787,6 @@ class SurvivalGuiDriver:
         data = tmp_raw.read_bytes()
         if len(data) < 1280 * 720 * 3:
             return False, "short_frame"
-        # Check exact horizontal #C6C6C6 (198,198,198) top border of 176x166 (y=200)
-        # or 176x222 (y=144) GUI panels at 1280x720 guiScale=2 (zero false positives on 3D blocks).
         best_line_hits = 0
         for y in (144, 146, 200, 202):
             row_off = y * 1280 * 3
@@ -974,8 +810,6 @@ class SurvivalGuiDriver:
             and screen_name not in ("LocalPlayer", "none", "None", "null")
         ):
             return True, raw
-        # MC 26.3 minecraft-mod-mcp v0.4.40 returns "LocalPlayer" for enumerate_widgets;
-        # fall back to real Xvfb pixel inspection for vanilla/container GUI panel (#C6C6C6).
         gui_open, info = self._has_gui_panel_pixels()
         return gui_open, f"{raw} [{info}]"
 
@@ -1040,7 +874,6 @@ class SurvivalGuiDriver:
         block_pos: tuple[int, int, int],
         hotbar_slot: int,
     ) -> dict[str, Any]:
-        """Places the held item at `block_pos` by aiming at the top face of `y-1`."""
         self.select_hotbar(hotbar_slot)
         stand = (block_pos[0] + 0.5, float(block_pos[1]), block_pos[2] + 2.0)
         floor_top = (block_pos[0] + 0.5, block_pos[1] - 0.05, block_pos[2] + 0.5)
@@ -1054,29 +887,17 @@ class SurvivalGuiDriver:
         v_cnt, c_cnt = parse_inventory_counts(raw)
         return v_cnt, c_cnt, raw
 
-
-# ---------------------------------------------------------------------------
-# Phase Runners
-# ---------------------------------------------------------------------------
-
-
 def run_phase1_craft_and_place_workbench(
     drv: SurvivalGuiDriver,
     world_dir: Path,
     record: Any,
 ) -> bool:
-    """
-    Phase 1: Pure Survival crafting of `NTW_CRAFTING_TABLE` (4 oak_planks + 5 emerald)
-    inside the vanilla 3x3 CraftingScreen, then placing it at (2, 64, -4) in Survival.
-    """
     drv.close_screen()
     drv.srv.cmd(f"clear {drv.player}")
-    # Strictly 4 oak_planks in hotbar 0 + 5 emerald in hotbar 1
     drv.srv.cmd(f"item replace entity {drv.player} hotbar.0 with minecraft:oak_planks 4")
     drv.srv.cmd(f"item replace entity {drv.player} hotbar.1 with minecraft:emerald 5")
     time.sleep(0.5)
 
-    # Open vanilla crafting table at (0, 64, -4) via real right-click
     drv.right_click_block(VANILLA_CRAFTING_TABLE_POS, stand_offset=(0.5, 0.0, 2.0))
     opened, raw_screen = drv.wait_for_screen(timeout_sec=6.0)
     drv.capture_png(drv.screenshots_dir / "phase1_vanilla_crafting_open.png")
@@ -1088,12 +909,10 @@ def run_phase1_craft_and_place_workbench(
     if not opened:
         return False
 
-    # Pick up 5 emeralds from hotbar 1 and right-click place 1 into X corners + center
     drv.click_xy(*crafting_hotbar_xy(1), right=False, pause=0.25)
     for r, c in ((0, 0), (0, 2), (1, 1), (2, 0), (2, 2)):
         drv.click_xy(*crafting_grid_xy(r, c), right=True, pause=0.22)
 
-    # Pick up 4 oak_planks from hotbar 0 and right-click place 1 into edge midpoints
     drv.click_xy(*crafting_hotbar_xy(0), right=False, pause=0.25)
     for r, c in ((0, 1), (1, 0), (1, 2), (2, 1)):
         drv.click_xy(*crafting_grid_xy(r, c), right=True, pause=0.22)
@@ -1101,7 +920,6 @@ def run_phase1_craft_and_place_workbench(
     time.sleep(0.35)
     drv.capture_png(drv.screenshots_dir / "phase1_ntw_crafting_table_recipe.png")
 
-    # Click output slot (728, 280) with Shift+Left-Click to move into Survival inventory
     drv.click_xy(*CRAFTING_OUTPUT_XY, right=False, shift=True, pause=0.4)
     drv.close_screen()
     time.sleep(0.6)
@@ -1119,7 +937,6 @@ def run_phase1_craft_and_place_workbench(
     if not crafted_ok:
         return False
 
-    # Place NTW_CRAFTING_TABLE at (2, 64, -4) in Survival
     hb_slot = find_item_hotbar_slot(inv_raw, "NTW_CRAFTING_TABLE")
     if hb_slot is None:
         hb_slot = 0
@@ -1139,7 +956,6 @@ def run_phase1_craft_and_place_workbench(
     )
     return placed_wb
 
-
 def run_phase2_workbench_pagination_and_antifreeze(
     drv: SurvivalGuiDriver,
     wb_pos: tuple[int, int, int],
@@ -1148,12 +964,6 @@ def run_phase2_workbench_pagination_and_antifreeze(
     max_pages_to_walk: int,
     record: Any,
 ) -> bool:
-    """
-    Phase 2 (also reused for ExpansionWorkbench & QuantumWorkbench in Phase 3):
-    Right-clicks the placed workbench, walks pages 1..max_pages_to_walk clicking
-    recipe slots (46,47,48,50,51,52), CLEAR (38), NEXT_PAGE (53), then PREV_PAGE (45)
-    and CLOSE (49), verifying log responsiveness & zero freezes.
-    """
     drv.close_screen()
     time.sleep(0.3)
     log_before = drv.srv.read_log()
@@ -1174,7 +984,6 @@ def run_phase2_workbench_pagination_and_antifreeze(
     pages_to_test = min(total_pages, max_pages_to_walk)
 
     for page_num in range(1, pages_to_test + 1):
-        # Click every recipe slot on this page + CLEAR (38)
         for rslot in WB_RECIPE_SLOTS:
             drv.click_slot_54(rslot, pause=0.16)
             recipe_clicks += 1
@@ -1186,7 +995,6 @@ def run_phase2_workbench_pagination_and_antifreeze(
             break
         pages_walked += 1
 
-        # Advance to next page if not on last tested page
         if page_num < pages_to_test:
             prev_open_count = drv.srv.read_log().count("opened workbench menu")
             drv.click_slot_54(WB_NEXT_PAGE_SLOT, pause=0.35)
@@ -1194,13 +1002,11 @@ def run_phase2_workbench_pagination_and_antifreeze(
             if after_open_count > prev_open_count:
                 page_advance_events += 1
 
-    # Step back one page via PREV_PAGE (45) if multi-page
     if pages_walked >= 2:
         drv.click_slot_54(WB_PREV_PAGE_SLOT, pause=0.35)
 
     drv.capture_png(drv.screenshots_dir / f"phase2_{wb_label}_pagination.png")
 
-    # Click CLOSE (49) and verify the screen actually closes
     drv.click_slot_54(WB_CLOSE_SLOT, pause=0.45)
     still_open_after_close, _ = drv.is_screen_open()
     if still_open_after_close:
@@ -1223,17 +1029,11 @@ def run_phase2_workbench_pagination_and_antifreeze(
     )
     return ok
 
-
 def craft_step_via_workbench_gui(
     drv: SurvivalGuiDriver,
     wb_pos: tuple[int, int, int],
     step: CraftStep,
 ) -> bool:
-    """
-    Opens the placed workbench at `wb_pos`, navigates to `step.page_index` via
-    NEXT_PAGE (53), clicks the recipe slot, and clicks CRAFT_X64 (33) / CRAFT_X1 (32)
-    the exact number of times required.
-    """
     drv.close_screen()
     drv.right_click_block(wb_pos, stand_offset=(0.5, 0.0, 2.0))
     opened, _ = drv.wait_for_screen(timeout_sec=5.0)
@@ -1255,19 +1055,12 @@ def craft_step_via_workbench_gui(
     drv.click_slot_54(WB_CLOSE_SLOT, pause=0.3)
     return True
 
-
 def run_phase3_survival_craft_platform(
     drv: SurvivalGuiDriver,
     recipes: list[RecipeEntry],
     world_dir: Path,
     record: Any,
 ) -> tuple[bool, list[str]]:
-    """
-    Phase 3: Pure Survival crafting of all platform components using ONLY pure
-    vanilla `minecraft:*` ingredients and real GUI clicks on placed workbenches.
-    Also places `NTW_EXPANSION_WORKBENCH` and `NTW_QUANTUM_WORKBENCH` in Survival
-    and runs pagination + anti-freeze checks on both!
-    """
     steps, raw_vanilla = build_survival_craft_plan(recipes, PHASE3_CRAFT_TARGETS)
     _, exp_pages, _ = workbench_recipe_pages(recipes, "ExpansionWorkbench")
     _, q_pages, _ = workbench_recipe_pages(recipes, "QuantumWorkbench")
@@ -1279,7 +1072,6 @@ def run_phase3_survival_craft_platform(
     craft_failures: list[str] = []
 
     for step in steps:
-        # Stock ONLY pure vanilla minecraft:* ingredients required by this step
         for ing, cnt in step.ingredients_total.items():
             if ing.startswith("minecraft:"):
                 drv.srv.cmd(f"give {drv.player} {ing} {cnt}")
@@ -1295,7 +1087,6 @@ def run_phase3_survival_craft_platform(
 
         _, c_cnt, inv_raw = drv.get_inventory()
         if c_cnt.get(step.output_id, 0) <= 0:
-            # Retry once if a transient Lavapipe frame dropped a pagination click
             craft_step_via_workbench_gui(drv, wb_pos, step)
             _, c_cnt, inv_raw = drv.get_inventory()
         if c_cnt.get(step.output_id, 0) <= 0:
@@ -1305,7 +1096,6 @@ def run_phase3_survival_craft_platform(
         if step.output_id not in crafted_ok_ids:
             crafted_ok_ids.append(step.output_id)
 
-        # Immediately place upgraded workbenches in Survival & verify pagination!
         if step.output_id == "NTW_EXPANSION_WORKBENCH" and "ExpansionWorkbench" not in wb_positions:
             hb = drv.ensure_item_in_hotbar("NTW_EXPANSION_WORKBENCH") or 0
             drv.place_block_at(EXPANSION_WORKBENCH_POS, hb)
@@ -1341,29 +1131,15 @@ def run_phase3_survival_craft_platform(
     )
     return all_ok, crafted_ok_ids
 
-
 def run_phase4_assemble_verify_and_persist(
     drv: SurvivalGuiDriver,
     world_dir: Path,
     record: Any,
 ) -> bool:
-    """
-    Phase 4:
-      - Places all Survival-crafted blocks onto the 41x41 platform connected to
-        NTW_CONTROLLER at (0, 64, 0) via NTW_BRIDGE spine.
-      - Verifies SQLite `ne_blocks`.
-      - Right-clicks EVERY placed GUI machine & clicks its interactive buttons.
-      - Tests live Grabber -> Network -> Pusher cobblestone transfer.
-      - Tests Survival tools (`NTW_PROBE`, `NTW_EXPANSION_INFO_TOOL`, `NTW_REMOTE`).
-      - Tests breaking a placed Networks block in Survival & verifies item return.
-      - Restarts `horizon-server` and verifies 100% SQLite persistence.
-    """
-    # 1. Place bridges + all machines in Survival mode
     placed_count = 0
     all_placements: list[tuple[str, tuple[int, int, int]]] = [
         ("NTW_BRIDGE", bp) for bp in PLATFORM_BRIDGE_SPINE
     ] + list(PLATFORM_MACHINE_PLACEMENTS)
-    # Place north-to-south (ascending z) so no already-placed block obstructs the south-side aim ray
     all_placements.sort(key=lambda pair: (pair[1][2], pair[1][0], pair[1][1]))
     for item_id, pos in all_placements:
         hb = drv.ensure_item_in_hotbar(item_id)
@@ -1385,7 +1161,6 @@ def run_phase4_assemble_verify_and_persist(
 
     pos_by_item = {item_id: pos for item_id, pos in PLATFORM_MACHINE_PLACEMENTS}
 
-    # 2. Survival tools verification BEFORE machine GUI `deposit_all` deposits player inventory
     tools_tested = 0
     for tool_id, target_pos, sneak in (
         ("NTW_PROBE", CONTROLLER_POS, False),
@@ -1399,7 +1174,6 @@ def run_phase4_assemble_verify_and_persist(
             drv.right_click_block(target_pos, stand_offset=t_off, sneak=sneak)
             time.sleep(0.4)
             tools_tested += 1
-    # Use bound NTW_REMOTE from afar to open the Grid
     hb_remote = drv.ensure_item_in_hotbar("NTW_REMOTE")
     remote_opened = False
     if hb_remote is not None:
@@ -1414,8 +1188,6 @@ def run_phase4_assemble_verify_and_persist(
         f"tools_tested={tools_tested}/3, remote_opened_grid={remote_opened}",
     )
 
-    # 3. Open and click every placed GUI machine & its interactive buttons
-    # Switch to an empty hotbar slot so NTW_REMOTE does not intercept machine right-clicks
     _, _, inv_for_hand = drv.get_inventory()
     used_hb = {
         int(m.group(1))
@@ -1460,13 +1232,12 @@ def run_phase4_assemble_verify_and_persist(
         + (f" ({gui_failures[0]})" if gui_failures else ""),
     )
 
-    # 4. Live Grabber -> Network -> Pusher cobblestone flow test
     gx, gy, gz = GRABBER_SOURCE_CHEST_POS
     px, py, pz = PUSHER_DEST_CHEST_POS
     drv.srv.cmd(f"setblock {gx} {gy} {gz} minecraft:chest[facing=south]")
     drv.srv.cmd(f"item replace block {gx} {gy} {gz} container.0 with minecraft:cobblestone 64")
     drv.srv.cmd(f"setblock {px} {py} {pz} minecraft:chest[facing=south]")
-    time.sleep(4.0)  # Wait several network ticks
+    time.sleep(4.0)
     src_nbt = drv.srv.cmd(f"data get block {gx} {gy} {gz} Items")
     dst_nbt = drv.srv.cmd(f"data get block {px} {py} {pz} Items")
     flow_observed = ("minecraft:cobblestone" in dst_nbt) or ("count: 64" not in src_nbt)
@@ -1476,13 +1247,10 @@ def run_phase4_assemble_verify_and_persist(
         f"src_changed={'count: 64' not in src_nbt}, dst_has_cobble={'minecraft:cobblestone' in dst_nbt}",
     )
 
-    # 5. Break a placed Networks block in Survival (NTW_MONITOR) & verify item return
     break_pos = pos_by_item["NTW_MONITOR"]
     drv.close_screen()
     _, c_before, _ = drv.get_inventory()
     mon_before = c_before.get("NTW_MONITOR", 0)
-    # Equip vanilla diamond pickaxe (from Supply Chest 5) + brief Haste so startAttack()
-    # breaks NTW_MONITOR (minecraft:observer, hardness 3.0) on first tick under Xvfb.
     drv.srv.cmd(f"item replace entity {drv.player} hotbar.8 with minecraft:diamond_pickaxe 1")
     drv.select_hotbar(8)
     drv.srv.cmd(f"effect give {drv.player} minecraft:haste 15 80 true")
@@ -1502,7 +1270,6 @@ def run_phase4_assemble_verify_and_persist(
     else:
         drv.mcp.click(WINDOW_WIDTH // 2, WINDOW_HEIGHT // 2, button=0)
         time.sleep(1.5)
-    # Step onto broken block to pick up drop
     drv.srv.cmd(f"tp {drv.player} {break_pos[0] + 0.5} {break_pos[1]} {break_pos[2] + 0.5}")
     time.sleep(1.0)
     _, c_after, _ = drv.get_inventory()
@@ -1513,7 +1280,6 @@ def run_phase4_assemble_verify_and_persist(
         f"NTW_MONITOR before={mon_before}, after={mon_after}",
     )
 
-    # 6. Restart horizon-server & verify 100% SQLite persistence
     pre_snap = snapshot_networks_sqlite(world_dir)
     drv.srv.stop()
     time.sleep(1.5)
@@ -1527,12 +1293,6 @@ def run_phase4_assemble_verify_and_persist(
         f"{detail_persist}; post_restart_status={status_after.splitlines()[0] if status_after else ''}",
     )
     return ok_persist
-
-
-# ---------------------------------------------------------------------------
-# Full Live E2E Suite
-# ---------------------------------------------------------------------------
-
 
 def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
     work_dir = (
@@ -1559,7 +1319,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
         f"loaded {len(recipes)} recipes, EnhancedCraftingTable={ect_pages} pages",
     )
 
-    # Build or reuse native libakai.so + horizon-engine
     engine_dir = Path(args.engine_dir).resolve() if args.engine_dir else (work_dir / "engine")
     if not (engine_dir / "horizon-engine").is_file() or not (engine_dir / "libakai.so").is_file():
         print("[build] Building Akai native server engine...")
@@ -1572,7 +1331,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
         shutil.rmtree(work_dir / "stage", ignore_errors=True)
     record("native_engine_ready", (engine_dir / "libakai.so").is_file(), str(engine_dir / "libakai.so"))
 
-    # Boot Horizon 26.3 void server with COMPLETELY EMPTY networks.db
     server_port = pick_free_port(args.server_port)
     srv = LiveHorizonServer(
         horizon_server_bin=Path(args.bin_dir).resolve() / "horizon-server",
@@ -1588,7 +1346,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
     try:
         srv.init_void_world()
         world_dir = srv.server_dir / "world"
-        # Guarantee completely empty networks.db before boot
         for db_name in ("networks.db", "networks.db-wal", "networks.db-shm"):
             p = world_dir / db_name
             if p.exists():
@@ -1602,7 +1359,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
             f"initial ne_blocks={len(initial_blocks)}",
         )
 
-        # Build clean 41x41 smooth stone platform + vanilla crafting table + pure vanilla supply chests
         setup_cmds = build_platform_setup_commands()
         setup_failures: list[str] = []
         for c in setup_cmds:
@@ -1622,7 +1378,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
             f"ran {len(setup_cmds)} commands, failures={len(setup_failures)}",
         )
 
-        # Stage and launch Fabric 26.3 + minecraft-mod-mcp client
         mod_jars = ensure_networks_fabric_mods(Path(args.mods_cache).resolve())
         prepare_networks_client_profile(mc_dir, mod_jars, schematic_path=None, lang="zh_cn")
         opts_file = mc_dir / "options.txt"
@@ -1666,7 +1421,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                 f"port={st.get('port')} loader={st.get('loader')} ver={st.get('version')} pid={mc_pid}",
             )
 
-            # Wait until player spawns in-world
             joined = False
             pinfo: dict[str, Any] = {}
             deadline = time.monotonic() + 120.0
@@ -1684,14 +1438,13 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
             if not joined:
                 return results
 
-            # Enforce PURE SURVIVAL MODE and DEOP before gameplay starts
             srv.cmd(f"deop {args.player}")
             srv.cmd(f"gamemode survival {args.player}")
             srv.cmd(f"clear {args.player}")
             srv.cmd(f"tp {args.player} 0.5 64.0 -2.0 180 0")
             time.sleep(1.2)
             x11.focus_minecraft_window()
-            mcp.exit_control_mode()  # keep X11 input unsuppressed
+            mcp.exit_control_mode()
             record(
                 "pure_survival_deop_enforced",
                 True,
@@ -1701,12 +1454,10 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
             drv = SurvivalGuiDriver(mcp, x11, srv, args.player, screenshots_dir)
             drv.ensure_window_1280x720()
 
-            # Phase 1: Craft NTW_CRAFTING_TABLE in Survival & place at (2, 64, -4)
             p1_ok = run_phase1_craft_and_place_workbench(drv, world_dir, record)
             if not p1_ok:
                 return results
 
-            # Phase 2: Exhaustive pagination & anti-freeze across ALL pages (1..10)
             run_phase2_workbench_pagination_and_antifreeze(
                 drv,
                 SURVIVAL_WORKBENCH_POS,
@@ -1716,10 +1467,8 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                 record=record,
             )
 
-            # Phase 3: Pure Survival crafting of all platform components
             run_phase3_survival_craft_platform(drv, recipes, world_dir, record)
 
-            # Phase 4: Assemble platform, click every GUI, test live flow, tools, break & restart
             run_phase4_assemble_verify_and_persist(drv, world_dir, record)
 
         finally:
@@ -1732,7 +1481,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
             if latest_log_path.is_file():
                 shutil.copy2(latest_log_path, work_dir / "mc-latest.log")
 
-        # Audit server & client logs
         srv_log = srv.read_log()
         cli_log_path = work_dir / "mc-latest.log"
         cli_log = cli_log_path.read_text(encoding="utf-8", errors="replace") if cli_log_path.is_file() else ""
@@ -1754,7 +1502,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                 xvfb_proc.kill()
         srv.stop()
 
-    # Emit JSON report
     report = {
         "suite": "networks_survival_mcp_e2e",
         "passed": sum(1 for r in results if r.passed),
@@ -1767,14 +1514,7 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
     print(f"[report] Wrote JSON report -> {report_path}")
     return results
 
-
-# ---------------------------------------------------------------------------
-# Fast Offline Self-Test (syntax, slot math, recipe plan, mock MCP & SQLite)
-# ---------------------------------------------------------------------------
-
-
 def run_self_test(akai_src: Path) -> None:
-    # 1. Verify exact 1280x720 guiScale=2 slot coordinates
     assert WB_PREV_PAGE_XY == (496, 370), f"bad PREV_PAGE: {WB_PREV_PAGE_XY}"
     assert WB_CLOSE_XY == (640, 370), f"bad CLOSE: {WB_CLOSE_XY}"
     assert WB_NEXT_PAGE_XY == (784, 370), f"bad NEXT_PAGE: {WB_NEXT_PAGE_XY}"
@@ -1791,7 +1531,6 @@ def run_self_test(akai_src: Path) -> None:
         (748, 370),
     ), f"bad RECIPE_XYS: {WB_RECIPE_XYS}"
 
-    # Vanilla 3x3 CraftingScreen coordinates
     assert crafting_grid_xy(0, 0) == (540, 244)
     assert crafting_grid_xy(1, 1) == (576, 280)
     assert crafting_grid_xy(2, 2) == (612, 316)
@@ -1801,17 +1540,14 @@ def run_self_test(akai_src: Path) -> None:
     assert crafting_inv_xy(0, 0) == (496, 378)
     assert crafting_inv_xy(2, 8) == (784, 450)
 
-    # 2. Verify aim math (standing at (0.5, 64, -2) looking north to (0.5, 64.5, -4) -> yaw ~ +-180)
     yaw_n, pitch_n = aim_angles_for_target((0.5, 64.0, -2.0), (0.5, 64.5, -4.0))
     assert abs(abs(yaw_n) - 180.0) < 0.1 and pitch_n > 0.0
 
-    # 3. Verify platform setup commands contain zero /networks shortcuts and pure vanilla chests
     setup_cmds = build_platform_setup_commands()
     assert any("fill -20 63 -20 20 63 20 minecraft:smooth_stone" in c for c in setup_cmds)
     assert any("setblock 4 64 -4 minecraft:crafting_table" in c for c in setup_cmds)
     assert not any("networks give" in c or "networks craft" in c for c in setup_cmds)
 
-    # 4. Verify dynamic recipe parsing & pure-vanilla Survival crafting plan
     recipes = load_networks_recipes(akai_src)
     ect_list, ect_pages, _ = workbench_recipe_pages(recipes, "EnhancedCraftingTable")
     exp_list, exp_pages, _ = workbench_recipe_pages(recipes, "ExpansionWorkbench")
@@ -1827,7 +1563,6 @@ def run_self_test(akai_src: Path) -> None:
     for target_id, _ in PHASE3_CRAFT_TARGETS:
         assert target_id in crafted_set, f"target missing from craft plan: {target_id}"
 
-    # 5. Verify SNBT inventory parser
     sample_nbt = (
         'AkaiTester has the following entity data: ['
         '{Slot: 0b, count: 1, id: "minecraft:crafting_table", '
@@ -1839,13 +1574,11 @@ def run_self_test(akai_src: Path) -> None:
     assert c_cnt == {"NTW_CRAFTING_TABLE": 1}
     assert find_item_hotbar_slot(sample_nbt, "NTW_CRAFTING_TABLE") == 0
 
-    # 6. Verify log auditor
     ok_clean, cnt_clean = audit_logs("INFO [Networks] opened workbench menu window=1 rows=6", "[CHAT] crafted")
     assert ok_clean and all(v == 0 for v in cnt_clean.values())
     ok_bad, cnt_bad = audit_logs("WARN open_menu failed", "Unknown or incomplete command")
     assert not ok_bad and cnt_bad["open_menu_failed"] == 1 and cnt_bad["unknown_command_client"] == 1
 
-    # 7. Verify mock MCP HTTP pagination & SQLite empty -> placed -> restart persistence
     expected_token = "akai-survival-selftest-token"
     mock_state = {"page": 1, "total_pages": ect_pages, "screen_open": False, "clicks": 0}
     tiny_png = base64.b64encode(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR").decode("ascii")
@@ -1929,7 +1662,6 @@ def run_self_test(akai_src: Path) -> None:
         client.click(*WB_CLOSE_XY, button=0)
         assert client.enumerate_widgets()["screen"] == ""
 
-        # Verify empty networks.db -> survival placement -> persistence check
         with tempfile.TemporaryDirectory(prefix="akai_survival_selftest_") as td:
             world_dir = Path(td)
             assert query_ne_blocks(world_dir) == []
@@ -1974,7 +1706,6 @@ def run_self_test(akai_src: Path) -> None:
         f"mock 10-page pagination + SQLite persistence + log audit OK"
     )
 
-
 def main() -> int:
     ap = argparse.ArgumentParser(
         description="Akai NetworksExpansion Pure Survival Mode Fabric 26.3 + minecraft-mod-mcp E2E runner"
@@ -2003,7 +1734,6 @@ def main() -> int:
     failed = [r for r in results if not r.passed]
     print(f"\n=== Survival E2E Summary: {len(results) - len(failed)}/{len(results)} passed ===")
     return 1 if failed else 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

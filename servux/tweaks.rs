@@ -66,7 +66,6 @@ impl TweaksProvider {
         match pkt_type {
             C2S_METADATA_REQUEST => {
                 let _ = decode_vanilla_net_nbt(&mut reader)?;
-                // Do not reset failure counts on repeated metadata handshakes.
                 self.registered
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -77,7 +76,6 @@ impl TweaksProvider {
                 set_str(&mut meta, "id", CHANNEL_TWEAKS);
                 set_i32(&mut meta, "version", PROTOCOL_VERSION);
                 set_str(&mut meta, "servux", super::SERVUX_MOD_STRING);
-                // Match upstream TweaksDataProvider: only include stackingShulkers keys when enabled.
                 if cfg.servux.tweaks_stackable_shulkers {
                     meta.insert("stackingShulkers".into(), Tag::Byte(1));
                     set_i32(

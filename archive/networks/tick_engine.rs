@@ -1,7 +1,3 @@
-//! Live multi-network tick engine and full SQLite hydrate/flush coordinator for NetworksExpansion.
-//!
-//! Wires together topology discovery (`topology`), storage (`storage`), cargo/line/chain transport
-//! (`cargo`), crafting/assembly (`crafting`), and SQLite persistence (`persistence`).
 
 use std::collections::HashMap;
 
@@ -30,11 +26,6 @@ use super::types::{
     StoredItemStack,
 };
 
-// ============================================================================
-// TickReport & HydrateStats
-// ============================================================================
-
-/// Summary telemetry produced by a single [`tick_all_networks`] pass.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TickReport {
     pub controllers_ticked: usize,
@@ -45,7 +36,6 @@ pub struct TickReport {
     pub flow_records_pruned: usize,
 }
 
-/// Counts of records hydrated from SQLite into live runtime state by [`hydrate_runtime_from_db`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HydrateStats {
     pub blocks: usize,
@@ -57,45 +47,23 @@ pub struct HydrateStats {
     pub wireless_links: usize,
 }
 
-// ============================================================================
-// VirtualWorldInventories (WorldContainerAccess + per-machine runtime buffers)
-// ============================================================================
-
-/// In-memory world container, dropped-item, block, and machine-state store implementing
-/// [`WorldContainerAccess`] for live server ticks and deterministic multi-tick tests.
 #[derive(Clone, Debug, Default)]
 pub struct VirtualWorldInventories {
-    /// Virtual world containers (chests, barrels, hoppers, etc.) keyed by coordinate.
     pub containers: HashMap<BlockCoord, Vec<StoredItemStack>>,
-    /// Dropped item entities in the world: `(coord, stack)`.
     pub dropped_items: Vec<(BlockCoord, StoredItemStack)>,
-    /// Placed world blocks available to `NetworkControlX` (cut) and `NetworkControlV` (paste).
     pub world_blocks: HashMap<BlockCoord, ItemKey>,
-    /// Optional internal slot buffers for `Import` / `AdvancedImport` / `Export` / `AdvancedExport`.
     pub machine_buffers: HashMap<BlockCoord, Vec<Option<StoredItemStack>>>,
-    /// Internal single-item buffer for `GreedyBlock` / `AdvancedGreedyBlock`.
     pub greedy_buffers: HashMap<BlockCoord, Option<StoredItemStack>>,
-    /// Per-block bidirectional tick counters for `Transfer` / `LineTransfer`.
     pub bidirectional_states: HashMap<BlockCoord, BidirectionalTickState>,
-    /// Per-block `ChainTransportEngine` runtime state for chain machines.
     pub chain_engines: HashMap<BlockCoord, ChainTransportEngine>,
-    /// Per-block `AutoCrafterState` for `Crafter` machines.
     pub auto_crafters: HashMap<BlockCoord, AutoCrafterState>,
-    /// Per-block `AssemblyDriveState` for `AssemblyDrive` machines.
     pub assembly_drives: HashMap<BlockCoord, AssemblyDriveState>,
-    /// Per-block `AssemblyWorkshopState` for `AssemblyWorkshop` machines.
     pub assembly_workshops: HashMap<BlockCoord, AssemblyWorkshopState>,
-    /// Per-block `DueMachineState` for `DueMachine` machines.
     pub due_machines: HashMap<BlockCoord, DueMachineState>,
-    /// Monotonic tick counter advanced on each [`tick_all_networks`] call.
     pub current_tick: u64,
-    /// Round-robin controller cursor used by [`tick_all_networks_budgeted`] for time-slicing.
     pub controller_cursor: usize,
-    /// Optional adaptive idle backoff (`1 -> 2 -> 4 -> 8 -> 16 -> 32` ticks) for idle cargo machines.
     pub enable_adaptive_backoff: bool,
-    /// Per-machine `(next_allowed_tick, current_interval)` backoff schedule.
     pub machine_backoff: super::types::FxHashMap<BlockCoord, (u64, u64)>,
-    /// Event-driven sleep/wakeup watchlist for blocked `AutoCrafter` machines.
     pub crafting_watchlist: super::crafting::CraftingWatchlist,
 }
 
@@ -273,17 +241,6 @@ impl WorldContainerAccess for VirtualWorldInventories {
     }
 }
 
-// ============================================================================
-// Storage Access Collection
-// ============================================================================
-
-/// Collects every storage coordinate and its effective [`AccessMode`] reachable from `root`:
-/// - `storage_monitors` -> target in `facing` (`machine.access_mode`, defaulting to `ReadWrite`)
-/// - `input_only_monitors` -> target in `facing` (`AccessMode::InputOnly`)
-/// - `output_only_monitors` -> target in `facing` (`AccessMode::OutputOnly`)
-/// - `cells`, `cell_drives`, `ender_drives` -> direct (`AccessMode::ReadWrite`)
-/// - `QuantumStorage`, `NetworksDrawer`, and `SimpleStorageChest` blocks registered in `root.nodes`
-///   or directly 6-way adjacent to any node in `root.nodes` (without overriding monitor modes).
 pub fn collect_storage_access(
     graph: &NetworkGraph,
     root: &NetworkRoot,
@@ -356,7 +313,6 @@ pub fn collect_storage_access(
         }
     }
 
-    // Fast path: pre-indexed & deterministically sorted direct storage blocks from BFS discovery.
     for &coord in &root.adjacent_storages {
         if seen.contains(&coord) {
             continue;
@@ -377,10 +333,6 @@ fn is_direct_storage_block(node_type: NodeType) -> bool {
         NodeType::QuantumStorage | NodeType::NetworksDrawer | NodeType::SimpleStorageChest
     )
 }
-
-// ============================================================================
-// Live Network Bridge (NetworkAccess + CraftingNetworkAccess)
-// ============================================================================
 
 struct LiveNetworkBridge<'a> {
     controller: BlockCoord,
@@ -487,19 +439,6 @@ impl CraftingNetworkAccess for LiveNetworkBridge<'_> {
     }
 }
 
-// ============================================================================
-// Live Multi-Network Tick Executor
-// ============================================================================
-
-/// Executes one complete tick across every non-conflicting controller in `graph`:
-/// 1. Discovers/retrieves `NetworkRoot`; skips controllers with `conflicting_controllers`.
-/// 2. Aggregates network power and ticks all `PowerOutlet` and `LinePowerOutlet` blocks.
-/// 3. Executes all cargo, line-transfer, purger, vacuum, greedy-block, smart-grabber,
-///    cutter/paster, offsetter, and due machines via `super::cargo`.
-/// 4. Executes all `ChainGrabber`, `ChainPusher`, and `ChainTransceiver` machines via `super::cargo`.
-/// 5. Executes all `AutoCrafter`, `Decoder`, `AssemblyDrive`, and `AssemblyWorkshop` machines
-///    via `super::crafting`.
-/// 6. Records item inflow/outflow into `graph.flow_tracker` and runs GC with `cfg` thresholds.
 pub fn tick_all_networks(
     graph: &mut NetworkGraph,
     storage: &mut StorageRegistry,
@@ -511,9 +450,6 @@ pub fn tick_all_networks(
     tick_all_networks_budgeted(graph, storage, world_invs, recipes, cfg, now_ms, None)
 }
 
-/// Runs one tick across all active controllers with optional per-tick time-slicing (`budget`).
-/// When `budget` is `Some(dur)` and elapsed time exceeds `dur`, remaining controllers are deferred
-/// to the next tick via `world_invs.controller_cursor` to prevent MSPT spikes on mega-servers.
 pub fn tick_all_networks_budgeted(
     graph: &mut NetworkGraph,
     storage: &mut StorageRegistry,
@@ -554,18 +490,15 @@ pub fn tick_all_networks_budgeted(
         }
         report.controllers_ticked += 1;
 
-        // 1. Aggregate power & distribute through PowerOutlet + LinePowerOutlet.
         let _ = graph.aggregate_network_power(&ctrl);
         for (_, pushed) in graph.tick_power_outlets(&ctrl) {
             report.power_transferred = report.power_transferred.saturating_add(pushed);
         }
 
-        // 2. Collect storage access endpoints for this network.
         let storage_access = collect_storage_access(graph, &root);
 
         let epoch_before = storage.storage_epoch;
 
-        // 3. Cargo machines: Imports
         for coord in &root.imports {
             if !world_invs.should_poll_machine(coord) {
                 continue;
@@ -600,7 +533,6 @@ pub fn tick_all_networks_budgeted(
             record_cargo_stats(&mut report, stats);
         }
 
-        // 4. Cargo machines: Exports
         for coord in &root.exports {
             let Some(mut machine) = graph.get_machine(coord).cloned() else {
                 continue;
@@ -632,7 +564,6 @@ pub fn tick_all_networks_budgeted(
             record_cargo_stats(&mut report, stats);
         }
 
-        // 5. Cargo machines: Pushers
         for coord in &root.pushers {
             if !world_invs.should_poll_machine(coord) {
                 continue;
@@ -655,7 +586,6 @@ pub fn tick_all_networks_budgeted(
             record_cargo_stats(&mut report, stats);
         }
 
-        // 6. Cargo machines: Grabbers & SmartGrabbers
         for coord in &root.grabbers {
             let Some(mut machine) = graph.get_machine(coord).cloned() else {
                 continue;
@@ -679,7 +609,6 @@ pub fn tick_all_networks_budgeted(
             record_cargo_stats(&mut report, stats);
         }
 
-        // 7. Cargo machines: Point Transfers (Transfer, TransferPusher, TransferGrabber)
         for coord in &root.transfers {
             let Some(mut machine) = graph.get_machine(coord).cloned() else {
                 continue;
@@ -719,7 +648,6 @@ pub fn tick_all_networks_budgeted(
             record_cargo_stats(&mut report, stats);
         }
 
-        // 8. Cargo machines: Line Transfers
         for coord in &root.line_transfers {
             let Some(mut machine) = graph.get_machine(coord).cloned() else {
                 continue;
@@ -768,7 +696,6 @@ pub fn tick_all_networks_budgeted(
             record_cargo_stats(&mut report, stats);
         }
 
-        // 9. Cargo machines: Purgers
         for coord in &root.purgers {
             let Some(mut machine) = graph.get_machine(coord).cloned() else {
                 continue;
@@ -791,7 +718,6 @@ pub fn tick_all_networks_budgeted(
             record_cargo_stats(&mut report, stats);
         }
 
-        // 10. Cargo machines: Vacuums
         for coord in &root.vacuums {
             let Some(mut machine) = graph.get_machine(coord).cloned() else {
                 continue;
@@ -816,7 +742,6 @@ pub fn tick_all_networks_budgeted(
             record_cargo_stats(&mut report, stats);
         }
 
-        // 11. Cargo machines: Greedy Blocks
         for coord in &root.greedy_blocks {
             let Some(mut machine) = graph.get_machine(coord).cloned() else {
                 continue;
@@ -843,7 +768,6 @@ pub fn tick_all_networks_budgeted(
             record_cargo_stats(&mut report, stats);
         }
 
-        // 12. Auxiliary cargo nodes pre-indexed in `root.aux_machines`: Cutter, Paster, Offsetter, DueMachine
         let mut aux_nodes: Vec<BlockCoord> = root.aux_machines.clone();
         aux_nodes.sort();
         for coord in &aux_nodes {
@@ -927,7 +851,6 @@ pub fn tick_all_networks_budgeted(
             }
         }
 
-        // 13. Chain Transport machines (`ChainGrabber`, `ChainPusher`, `ChainTransceiver`)
         for coord in &root.chain_machines {
             let Some(machine) = graph.get_machine(coord).cloned() else {
                 continue;
@@ -957,12 +880,10 @@ pub fn tick_all_networks_budgeted(
                 .saturating_add(stats.total_items_moved().max(0) as usize);
         }
 
-        // Wake sleeping crafters whenever network storage changed this tick
         if storage.storage_epoch != epoch_before {
             world_invs.crafting_watchlist.wake_all();
         }
 
-        // 14. AutoCrafters (`Crafter`)
         for coord in &root.crafters {
             if world_invs.crafting_watchlist.is_sleeping(coord) {
                 continue;
@@ -996,7 +917,6 @@ pub fn tick_all_networks_budgeted(
             world_invs.auto_crafters.insert(coord.clone(), crafter);
         }
 
-        // 15. Blueprint Decoders (`Decoder`)
         for coord in &root.decoders {
             let Some(mut machine) = graph.get_machine(coord).cloned() else {
                 continue;
@@ -1017,7 +937,6 @@ pub fn tick_all_networks_budgeted(
             }
         }
 
-        // 16. Assembly Drives (`AssemblyDrive`)
         for coord in &root.assembly_drives {
             let Some(machine) = graph.get_machine(coord).cloned() else {
                 continue;
@@ -1048,7 +967,6 @@ pub fn tick_all_networks_budgeted(
             world_invs.assembly_drives.insert(coord.clone(), drive);
         }
 
-        // 17. Assembly Workshops (`AssemblyWorkshop`)
         for coord in &root.assembly_workshops {
             let Some(machine) = graph.get_machine(coord).cloned() else {
                 continue;
@@ -1086,7 +1004,6 @@ pub fn tick_all_networks_budgeted(
         }
     }
 
-    // 18. Garbage-collect expired or over-threshold item flow records.
     report.flow_records_pruned = graph.flow_tracker.gc(
         cfg.record_gc_threshold,
         cfg.record_gc_deadline_ms as i64,
@@ -1266,10 +1183,6 @@ fn build_auto_crafter_from_machine(
     Some(state)
 }
 
-// ============================================================================
-// Complete SQLite Hydrate & Flush (All 7 Runtime Tables + Ender Channels)
-// ============================================================================
-
 #[allow(dead_code)]
 fn cell_tier_to_i32(tier: CellTier) -> i32 {
     CellTier::ALL
@@ -1298,8 +1211,6 @@ fn decode_whitelist_uuids(keys: Vec<ItemKey>) -> Vec<String> {
         .collect()
 }
 
-/// Loads ALL persisted runtime tables (`blocks`, `wireless_links`, `quantum`, `drawers`, `cells`,
-/// `cell_drives`, `ender_drives`, plus `ender_channels`) from SQLite into `graph` and `storage`.
 pub fn hydrate_runtime_from_db(
     db: &NetworksDatabase,
     graph: &mut NetworkGraph,
@@ -1307,21 +1218,18 @@ pub fn hydrate_runtime_from_db(
 ) -> Result<HydrateStats, String> {
     let mut stats = HydrateStats::default();
 
-    // 1. Blocks (`ne_blocks`)
     let blocks = db.load_all_blocks()?;
     for machine in blocks {
         graph.place_machine(machine);
         stats.blocks += 1;
     }
 
-    // 2. Wireless links (`ne_wireless_links`)
     let links = db.load_all_wireless_links()?;
     for (tx, rx) in links {
         graph.set_wireless_link(tx, rx);
         stats.wireless_links += 1;
     }
 
-    // 3. Quantum storages (`ne_quantum_storage`)
     let quantums = db.load_all_quantum()?;
     for rec in quantums {
         let mut qs = QuantumStorageState::new(rec.limit_amount, rec.supports_custom_max);
@@ -1333,7 +1241,6 @@ pub fn hydrate_runtime_from_db(
         stats.quantums += 1;
     }
 
-    // 4. Drawers (`ne_drawers`)
     let drawers = db.load_all_drawers()?;
     for rec in drawers {
         let unit_type = StorageUnitType::from_tier(rec.tier.clamp(1, 13) as u8)
@@ -1351,7 +1258,6 @@ pub fn hydrate_runtime_from_db(
         stats.drawers += 1;
     }
 
-    // 5. Storage cells (`ne_cells`)
     let cells = db.load_all_cells()?;
     for rec in cells {
         let tier = cell_tier_from_i32(rec.tier);
@@ -1367,7 +1273,6 @@ pub fn hydrate_runtime_from_db(
         stats.cells += 1;
     }
 
-    // 6. Drives (`ne_drives`) -> `cell_drives` & `ender_drives`
     let drives = db.load_all_drives()?;
     for rec in drives {
         let whitelist = decode_whitelist_uuids(rec.whitelist);
@@ -1395,7 +1300,6 @@ pub fn hydrate_runtime_from_db(
         }
     }
 
-    // 7. Shared EnderDrive channels (`ne_ender_channels`)
     let channels = db.load_all_ender_channels()?;
     for rec in channels {
         let cell_uuids: Vec<String> = rec.cell_uuids.into_iter().flatten().collect();
@@ -1411,8 +1315,6 @@ pub fn hydrate_runtime_from_db(
     Ok(stats)
 }
 
-/// Persists all live machines, wireless links, quantum storages, drawers, cells, cell drives,
-/// ender drives, and ender channels to SQLite. Returns the total number of rows upserted.
 pub fn flush_runtime_to_db(
     db: &NetworksDatabase,
     graph: &NetworkGraph,
@@ -1421,7 +1323,6 @@ pub fn flush_runtime_to_db(
     db.flush_runtime_batch(graph, storage, now_epoch_secs())
 }
 
-/// Incrementally flushes only dirty/deleted runtime rows to SQLite and clears the dirty sets.
 pub fn flush_dirty_runtime_to_db(
     db: &NetworksDatabase,
     graph: &mut NetworkGraph,
@@ -1432,10 +1333,6 @@ pub fn flush_dirty_runtime_to_db(
     storage.clear_dirty();
     Ok(written)
 }
-
-// ============================================================================
-// Unit Tests
-// ============================================================================
 
 #[cfg(test)]
 mod tests {
@@ -1455,16 +1352,6 @@ mod tests {
     fn collect_storage_access_covers_monitors_drives_and_adjacent_storage() {
         let mut graph = NetworkGraph::new();
 
-        // Layout:
-        // Controller (0,64,0)
-        // - StorageMonitor (1,64,0) facing East -> (2,64,0) [ReadWrite]
-        // - InputOnlyMonitor (-1,64,0) facing West -> (-2,64,0) [InputOnly]
-        // - OutputOnlyMonitor (0,64,1) facing South -> (0,64,2) [OutputOnly]
-        // - Cell (0,65,0)
-        // - CellDrive (0,66,0)
-        // - EnderDrive (0,67,0)
-        // - Adjacent QuantumStorage (0,64,-1) directly next to Controller
-        // - Adjacent Drawer (1,65,0) directly next to Cell
         graph.place_machine(NetworkMachineData::new(
             pos(0, 64, 0),
             "NTW_CONTROLLER",
@@ -1550,7 +1437,6 @@ mod tests {
             NodeType::Controller,
         ));
 
-        // PowerNode + LinePowerOutlet
         let mut pn = NetworkMachineData::new(pos(1, 64, 0), "NTW_POWER_NODE_1", NodeType::PowerNode);
         pn.power_capacity = 50_000;
         pn.power_stored = 20_000;
@@ -1566,7 +1452,6 @@ mod tests {
         lpo.max_distance = 2;
         graph.place_machine(lpo);
 
-        // Adjacent QuantumStorage for oak_log (input) and oak_planks (crafted output)
         let q_log_pos = pos(0, 64, -1);
         graph.place_machine(NetworkMachineData::new(
             q_log_pos.clone(),
@@ -1587,7 +1472,6 @@ mod tests {
             .quantum_storages
             .insert(q_planks_pos.clone(), QuantumStorageState::for_tier(1));
 
-        // Grabber at (-1,64,0) facing West -> pulls oak_log from chest at (-2,64,0)
         let mut grabber =
             NetworkMachineData::new(pos(-1, 64, 0), "NTW_GRABBER", NodeType::Grabber);
         grabber.facing = Facing::West;
@@ -1597,7 +1481,6 @@ mod tests {
             vec![StoredItemStack::new(item("oak_log"), 6)],
         );
 
-        // Vacuum at (0,65,0) picks up dropped oak_log
         graph.place_machine(NetworkMachineData::new(
             pos(0, 65, 0),
             "NTW_VACUUM",
@@ -1605,7 +1488,6 @@ mod tests {
         ));
         world.add_dropped_item(pos(0, 66, 0), StoredItemStack::new(item("oak_log"), 2));
 
-        // AutoCrafter at (0,64,1): oak_log -> 4 oak_planks
         let crafter_pos = pos(0, 64, 1);
         graph.place_machine(NetworkMachineData::new(
             crafter_pos.clone(),
@@ -1620,7 +1502,6 @@ mod tests {
             AutoCrafterState::basic(50, false).with_blueprint(bp.clone()),
         );
 
-        // ChainPusher at (1,64,1) facing East -> pushes oak_planks round-robin to (2,64,1) & (3,64,1)
         let chain_pos = pos(1, 64, 1);
         let mut cp =
             NetworkMachineData::new(chain_pos.clone(), "NTW_CHAIN_PUSHER", NodeType::ChainPusher);
@@ -1632,7 +1513,6 @@ mod tests {
         world.insert_container(pos(2, 64, 1), Vec::new());
         world.insert_container(pos(3, 64, 1), Vec::new());
 
-        // Conflicting controller network far away — must be skipped!
         graph.place_machine(NetworkMachineData::new(
             pos(100, 64, 0),
             "NTW_CONTROLLER",
@@ -1644,7 +1524,6 @@ mod tests {
             NodeType::Controller,
         ));
 
-        // Tick 1 at t = 1_000 ms
         let r1 = tick_all_networks(&mut graph, &mut storage, &mut world, &recipes, &cfg, 1_000);
         assert_eq!(r1.controllers_ticked, 1, "conflicting controllers skipped");
         assert!(r1.cargo_moves >= 8, "grabber (6) + vacuum (2) should move items");
@@ -1662,7 +1541,6 @@ mod tests {
             "oak_planks flow recorded"
         );
 
-        // Tick 2 at t = 2_000 ms -> chain pusher pushes crafted planks to target 1
         let r2 = tick_all_networks(&mut graph, &mut storage, &mut world, &recipes, &cfg, 2_000);
         assert_eq!(r2.controllers_ticked, 1);
         assert_eq!(r2.crafts_completed, 1);
@@ -1673,7 +1551,6 @@ mod tests {
                     > 0
         );
 
-        // Tick 3 far in the future with no activity on an isolated controller to verify flow GC.
         let mut idle_graph = NetworkGraph::new();
         idle_graph.flow_tracker.record_in(&ctrl, item("diamond"), 10, 1_000);
         let r_gc = tick_all_networks(
@@ -1702,7 +1579,6 @@ mod tests {
             NodeType::Controller,
         ));
 
-        // Storage drawer holding oak_log
         let drawer_pos = pos(0, 64, -1);
         graph.place_machine(NetworkMachineData::new(
             drawer_pos.clone(),
@@ -1713,12 +1589,10 @@ mod tests {
         drawer.deposit(&item("oak_log"), 16, MatchOption::Exact);
         storage.drawers.insert(drawer_pos, drawer);
 
-        // Blueprint for oak_log -> 4 oak_planks
         let mut grid: [Option<ItemKey>; 9] = Default::default();
         grid[0] = Some(item("oak_log"));
         let bp = encode_blueprint(CraftType::CraftingTable, &grid, &recipes).unwrap();
 
-        // AssemblyDrive at (1,64,0)
         let drive_pos = pos(1, 64, 0);
         graph.place_machine(NetworkMachineData::new(
             drive_pos.clone(),
@@ -1733,7 +1607,6 @@ mod tests {
         );
         world.assembly_drives.insert(drive_pos, drive);
 
-        // Decoder at (-1,64,0) with blueprint in `extra`
         let dec_pos = pos(-1, 64, 0);
         let mut dec = NetworkMachineData::new(dec_pos.clone(), "NTW_DECODER", NodeType::Decoder);
         dec.extra = serde_json::json!({ "blueprint": bp });
@@ -1753,7 +1626,6 @@ mod tests {
         let mut graph = NetworkGraph::new();
         let mut storage = StorageRegistry::new();
 
-        // 1. Blocks
         let ctrl = pos(0, 64, 0);
         let tx = pos(1, 64, 0);
         let rx = BlockCoord::new("minecraft:the_nether", 10, 64, 10);
@@ -1773,10 +1645,8 @@ mod tests {
             NodeType::WirelessReceiver,
         ));
 
-        // 2. Wireless link
         graph.set_wireless_link(tx.clone(), rx.clone());
 
-        // 3. Quantum storage
         let q_pos = pos(0, 64, 1);
         let mut qs = QuantumStorageState::advanced(100_000);
         qs.deposit(&item("diamond"), 512, MatchOption::Exact, false);
@@ -1784,27 +1654,23 @@ mod tests {
         qs.locked = true;
         storage.quantum_storages.insert(q_pos.clone(), qs.clone());
 
-        // 4. Drawer
         let d_pos = pos(0, 64, 2);
         let mut drawer = DrawerState::new(StorageUnitType::Large);
         drawer.deposit(&item("iron_ingot"), 1024, MatchOption::Exact);
         drawer.locked = true;
         storage.drawers.insert(d_pos.clone(), drawer.clone());
 
-        // 5. Storage cell
         let mut cell = CellState::new("cell-uuid-001", CellTier::T5);
         cell.upgrade_max_types(3, 64);
         cell.deposit(&item("emerald"), 250, MatchOption::Exact);
         storage.cells.insert(cell.cell_uuid.clone(), cell.clone());
 
-        // 6. CellDrive
         let cd_pos = pos(0, 64, 3);
         let mut cd = CellDriveState::new(Some("owner-1".to_string()));
         cd.insert_cell("cell-uuid-001");
         cd.add_whitelist("friend-1");
         storage.cell_drives.insert(cd_pos.clone(), cd.clone());
 
-        // 7. EnderDrive + EnderChannel
         let ed_pos = pos(0, 64, 4);
         let mut ed = EnderDriveState::new(Some("chan-alpha".to_string()), Some("owner-1".to_string()));
         ed.add_whitelist("friend-2");
@@ -1814,11 +1680,9 @@ mod tests {
         ch.insert_cell("cell-uuid-001");
         storage.ender_channels.insert("chan-alpha".to_string(), ch.clone());
 
-        // Flush to SQLite
         let flushed = flush_runtime_to_db(&db, &graph, &storage).expect("flush");
-        assert_eq!(flushed, 10); // 3 blocks + 1 link + 1 quantum + 1 drawer + 1 cell + 1 cell_drive + 1 ender_drive + 1 channel
+        assert_eq!(flushed, 10);
 
-        // Hydrate into brand-new runtime structures
         let mut graph2 = NetworkGraph::new();
         let mut storage2 = StorageRegistry::new();
         let stats = hydrate_runtime_from_db(&db, &mut graph2, &mut storage2).expect("hydrate");

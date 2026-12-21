@@ -1300,7 +1300,6 @@ mod tests {
         let cfg = AkaiConfig::default();
         let mut sink = CaptureSink::default();
 
-        // Handshake with modern Syncmatica client
         engine.player_joined_with_sink(builder, "Builder".to_string(), &cfg, &mut sink);
         assert_eq!(sink.packets.pop().unwrap().1, PacketType::RegisterVersion);
 
@@ -1365,7 +1364,6 @@ mod tests {
         encode_metadata(&placement, &FeatureSet::server_supported(), &mut mw).unwrap();
         let meta_body = mw.into_bytes();
 
-        // Unauthorized upload denied cleanly
         engine
             .handle_packet_with_sink(
                 builder,
@@ -1385,7 +1383,6 @@ mod tests {
             ..CallerPermissions::default()
         };
 
-        // Bad hash upload aborts and cleans temp state
         engine
             .handle_packet_with_sink(
                 builder,
@@ -1435,7 +1432,6 @@ mod tests {
         assert_eq!(sink.packets.pop().unwrap().1, PacketType::Message);
         assert_eq!(sink.packets.pop().unwrap().1, PacketType::CancelLitematic);
 
-        // Valid upload commits `.litematic` + `placements.json` and broadcasts RegisterMetadata
         engine
             .handle_packet_with_sink(
                 builder,
@@ -1483,7 +1479,6 @@ mod tests {
             PlacementStorage::litematic_path(&sync_dir, &format_uuid(expected_hash_uuid)).unwrap();
         assert_eq!(fs::read(&stored_file).unwrap(), file_bytes);
 
-        // Second player completes handshake then downloads the `.litematic` via RequestDownload + ReceivedLitematic
         engine.player_joined_with_sink(downloader, "Downloader".to_string(), &cfg, &mut sink);
         let mut dl_ver = WireWriter::new();
         dl_ver.write_utf("0.3.13", 32_767).unwrap();
@@ -1629,7 +1624,6 @@ mod tests {
         encode_metadata(&spoofed, &FeatureSet::server_supported(), &mut mw).unwrap();
         let meta_body = mw.into_bytes();
 
-        // Alice registers with spoofed owner=Mallory -> server must overwrite owner to Alice.
         engine
             .handle_packet_with_sink(
                 alice,
@@ -1645,7 +1639,6 @@ mod tests {
         assert_eq!(upload.placement.owner.uuid, format_uuid(alice));
         assert_eq!(upload.placement.owner.name, "Alice");
 
-        // Mallory trying to cancel Alice's in-flight upload must be ignored.
         let mut cw = WireWriter::new();
         cw.write_uuid(pid);
         engine
@@ -1661,7 +1654,6 @@ mod tests {
             .unwrap();
         assert!(engine.incoming_uploads.contains_key(&pid));
 
-        // Duplicate placement_id from Mallory must be rejected with CancelShare.
         sink.packets.clear();
         engine
             .handle_packet_with_sink(

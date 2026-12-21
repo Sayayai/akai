@@ -87,7 +87,6 @@ impl Default for NetworksRuntime {
     }
 }
 
-/// Top-level pure-Rust NetworksExpansion module integrated into Akai.
 pub struct NetworksModule {
     runtime: Mutex<NetworksRuntime>,
 }
@@ -172,8 +171,6 @@ impl NetworksModule {
         rt.workbench_sessions.clear();
     }
 
-    /// Handles live `[networks]` config hot-reload (via `/akai reload` or `/reload`),
-    /// cleanly toggling the module ON <-> OFF without server restart.
     pub fn on_config_reloaded(&self, cfg: &NetworksConfig) {
         let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
         rt.debug_mode = cfg.debug;
@@ -306,7 +303,6 @@ impl NetworksModule {
             return;
         }
 
-        // Collect candidate world container/furnace coords adjacent to cargo/line machines
         let mut candidate_coords: Vec<BlockCoord> = Vec::new();
         for (coord, m) in &rt.graph.machines {
             if matches!(
@@ -361,7 +357,6 @@ impl NetworksModule {
         let _report = tick_engine::tick_all_networks(graph, storage, world_invs, recipes, cfg, now_ms);
         world_bridge::flush_virtual_deltas_to_world(host, &snapshots, world_invs);
 
-        // Periodic persistence checkpoint every 600 ticks (~30s)
         if rt.tick_counter % 600 == 0
             && let Some(db) = rt.db.clone()
         {
@@ -521,7 +516,6 @@ impl NetworksModule {
         let held_custom_id = event.click.stack.and_then(extract_custom_item_id);
         let sneaking = player.is_secondary_use_active(host).unwrap_or(false);
 
-        // 1. Networks tool interaction
         if let Some(ref cid) = held_custom_id
             && let Some(tool_kind) = ToolKind::from_item_id(cid)
         {
@@ -575,7 +569,6 @@ impl NetworksModule {
             return Flow::Cancel;
         }
 
-        // 2. Open GUI on existing NetworksExpansion block
         if !sneaking {
             let existing = {
                 let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
@@ -589,8 +582,6 @@ impl NetworksModule {
             }
         }
 
-        // 3. Place NetworksExpansion block item into the real Minecraft world
-        //    (and prevent non-placeable custom materials from being placed as vanilla blocks)
         if let Some(ref cid) = held_custom_id
             && let Some(def) = find_item(cid)
         {
@@ -804,7 +795,6 @@ impl NetworksModule {
             _ => ClickType::Left,
         };
 
-        // 1. Check if player is inside a survival Workbench session
         let active_wb = {
             let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
             rt.workbench_sessions.get(&player_uuid).cloned()
@@ -873,7 +863,6 @@ impl NetworksModule {
             return true;
         }
 
-        // 2. Standard 13 machine GUIs via gui_runtime
         let expected_window = {
             let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
             rt.gui_mgr.session_window(player_uuid)

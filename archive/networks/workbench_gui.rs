@@ -1,14 +1,3 @@
-//! 100% Vanilla-Client Interactive Survival Workbenches for NetworksExpansion.
-//!
-//! Renders strictly 6-row (54-slot) virtual chest GUIs for:
-//! - `EnhancedCraftingTable` ("增强型工作台")
-//! - `ExpansionWorkbench` ("网络拓展工作台")
-//! - `QuantumWorkbench` ("网络量子工作台")
-//! - `StorageUnitUpgradeTable` ("存储单元升级台")
-//!
-//! Includes a built-in paginated recipe selector / auto-fill strip so vanilla
-//! Minecraft players can craft any NetworksExpansion recipe smoothly without
-//! manually dragging custom items into the 3×3 matrix.
 
 use std::collections::HashMap;
 
@@ -17,48 +6,28 @@ use super::gui::{ClickType, GuiSlotItem, GuiView, SlotTag};
 use super::items::{all_items, all_recipes, find_item, to_item_key};
 use super::types::{BlockCoord, CraftType, ItemKey, MatchOption, NodeType, StoredItemStack};
 
-// ============================================================================
-// Slot Constants (6-row / 54-slot Vanilla Chest GUI)
-// ============================================================================
-
-/// 3×3 crafting matrix slots (rows 1..=3, cols 1..=3).
 pub const MATRIX_SLOTS: [usize; 9] = [10, 11, 12, 19, 20, 21, 28, 29, 30];
 
-/// Live recipe output preview slot (row 2, col 5).
 pub const OUTPUT_SLOT: usize = 23;
 
-/// Status arrow indicator between matrix and output (row 2, col 4).
 pub const STATUS_ARROW_SLOT: usize = 22;
 
-/// Craft 1× button slot (row 3, col 5).
 pub const CRAFT_X1_SLOT: usize = 32;
 
-/// Craft up to 64× button slot (row 3, col 6).
 pub const CRAFT_X64_SLOT: usize = 33;
 
-/// Clear 3×3 crafting matrix button slot (row 4, col 2).
 pub const CLEAR_MATRIX_SLOT: usize = 38;
 
-/// Previous recipe page button slot (row 5, col 0).
 pub const PREV_RECIPE_PAGE_SLOT: usize = 45;
 
-/// Close workbench GUI button slot (row 5, col 4).
 pub const CLOSE_SLOT: usize = 49;
 
-/// Next recipe page button slot (row 5, col 8).
 pub const NEXT_RECIPE_PAGE_SLOT: usize = 53;
 
-/// Quick-fill recipe selector slots along the bottom bar (row 5, flanking `CLOSE_SLOT`).
 pub const RECIPE_SLOTS: [usize; 6] = [46, 47, 48, 50, 51, 52];
 
-/// Top-center workbench info badge slot (row 0, col 4).
 pub const INFO_BADGE_SLOT: usize = 4;
 
-// ============================================================================
-// Public Types
-// ============================================================================
-
-/// Per-player active workbench GUI session state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkbenchSession {
     pub coord: Option<BlockCoord>,
@@ -92,15 +61,12 @@ impl WorkbenchSession {
     }
 }
 
-/// Player inventory abstraction for survival crafting ingredient checks,
-/// atomic consumption, and output delivery.
 pub trait PlayerInventoryAccess {
     fn count_item(&self, key: &ItemKey) -> i64;
     fn consume_items(&mut self, required: &[(ItemKey, i64)]) -> bool;
     fn give_item(&mut self, key: &ItemKey, amount: i64) -> bool;
 }
 
-/// Deterministic in-memory player inventory implementation for unit & integration tests.
 #[derive(Clone, Debug, Default)]
 pub struct MockPlayerInventory {
     pub items: HashMap<ItemKey, i64>,
@@ -142,7 +108,6 @@ impl PlayerInventoryAccess for MockPlayerInventory {
     }
 
     fn consume_items(&mut self, required: &[(ItemKey, i64)]) -> bool {
-        // Aggregate required amounts first so duplicate entries are validated atomically.
         let mut aggregated: Vec<(ItemKey, i64)> = Vec::new();
         for (key, amt) in required {
             if *amt <= 0 {
@@ -158,14 +123,12 @@ impl PlayerInventoryAccess for MockPlayerInventory {
             }
         }
 
-        // Phase 1: pre-check all requirements before mutating inventory.
         for (key, needed) in &aggregated {
             if self.count_item(key) < *needed {
                 return false;
             }
         }
 
-        // Phase 2: deduct items atomically.
         for (key, mut remaining) in aggregated {
             if let Some(entry) = self.items.get_mut(&key) {
                 let take = (*entry).min(remaining);
@@ -215,7 +178,6 @@ impl PlayerInventoryAccess for MockPlayerInventory {
     }
 }
 
-/// Outcome returned by `handle_workbench_click` and `craft_from_inventory`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkbenchClickOutcome {
     Redraw,
@@ -226,11 +188,6 @@ pub enum WorkbenchClickOutcome {
     NoOp,
 }
 
-// ============================================================================
-// Title, Registry & Recipe Helpers
-// ============================================================================
-
-/// Returns the localized workbench title for a given `CraftType`.
 pub fn workbench_title(craft_type: CraftType, zh: bool) -> &'static str {
     match (craft_type, zh) {
         (CraftType::EnhancedCraftingTable, true) => "增强型工作台",
@@ -262,8 +219,6 @@ pub fn workbench_title(craft_type: CraftType, zh: bool) -> &'static str {
     }
 }
 
-/// Returns the localized title for a placed workbench `NodeType`, including
-/// `NodeType::StorageUnitUpgradeTable` ("存储单元升级台").
 pub fn workbench_title_for_node(node_type: NodeType, zh: bool) -> &'static str {
     match (node_type, zh) {
         (NodeType::NetworkCraftingTable, true) => "网络工作台",
@@ -279,8 +234,6 @@ pub fn workbench_title_for_node(node_type: NodeType, zh: bool) -> &'static str {
     }
 }
 
-/// Builds a `RecipeRegistry` populated with all vanilla defaults plus all
-/// NetworksExpansion recipes from `super::items::all_recipes()`.
 pub fn build_full_recipe_registry(zh: bool) -> RecipeRegistry {
     let mut reg = RecipeRegistry::with_vanilla_defaults();
     for (idx, def) in all_recipes().iter().enumerate() {
@@ -314,13 +267,10 @@ pub fn build_full_recipe_registry(zh: bool) -> RecipeRegistry {
     reg
 }
 
-/// Aggregates duplicate slots in a recipe's 3×3 matrix into exact `(ItemKey, count)`
-/// pairs preserving deterministic first-seen order.
 pub fn required_ingredients_for_recipe(recipe: &CraftingRecipe) -> Vec<(ItemKey, i64)> {
     recipe.aggregated_inputs()
 }
 
-/// Returns all recipes belonging to `craft_type` in stable sorted order by `recipe.id`.
 pub fn recipes_for_workbench<'a>(
     recipes: &'a RecipeRegistry,
     craft_type: CraftType,
@@ -334,11 +284,6 @@ pub fn recipes_for_workbench<'a>(
     list
 }
 
-/// Attempts to craft `recipe` up to `max_times` times using items from `inv`.
-///
-/// Crafts as many times as player inventory allows (up to `max_times.max(1)`).
-/// If the player cannot afford even 1× craft, returns `MissingIngredients`
-/// listing each missing `(ItemKey, shortage)` without modifying `inv`.
 pub fn craft_from_inventory(
     recipe: &CraftingRecipe,
     max_times: i32,
@@ -382,7 +327,6 @@ pub fn craft_from_inventory(
 
     let total_output = recipe.output.amount.saturating_mul(i64::from(times));
     if !inv.give_item(&recipe.output.key, total_output) {
-        // Roll back consumed ingredients to guarantee zero item loss.
         for (k, amt) in &total_required {
             let _ = inv.give_item(k, *amt);
         }
@@ -394,10 +338,6 @@ pub fn craft_from_inventory(
         times,
     }
 }
-
-// ============================================================================
-// Rendering (Strictly 6-row / 54-slot Vanilla Chest GUI)
-// ============================================================================
 
 fn total_recipe_pages(recipe_count: usize) -> usize {
     let per_page = RECIPE_SLOTS.len();
@@ -427,7 +367,6 @@ fn workbench_icon_material(craft_type: CraftType) -> &'static str {
     }
 }
 
-/// Renders a 6-row (54-slot) vanilla chest GUI for the active `WorkbenchSession`.
 pub fn render_workbench_gui(
     session: &WorkbenchSession,
     recipes: &RecipeRegistry,
@@ -437,8 +376,6 @@ pub fn render_workbench_gui(
     render_workbench_gui_with_title(session, base_title, recipes, inv)
 }
 
-/// Renders a 6-row (54-slot) vanilla chest GUI titled for `StorageUnitUpgradeTable`
-/// ("存储单元升级台" / "Storage Unit Upgrade Table").
 pub fn render_storage_upgrade_table_gui(
     session: &WorkbenchSession,
     recipes: &RecipeRegistry,
@@ -448,7 +385,6 @@ pub fn render_storage_upgrade_table_gui(
     render_workbench_gui_with_title(session, base_title, recipes, inv)
 }
 
-/// Renders a 6-row (54-slot) vanilla chest GUI titled for a specific placed workbench `NodeType`.
 pub fn render_workbench_gui_for_node(
     session: &WorkbenchSession,
     node_type: NodeType,
@@ -474,7 +410,6 @@ fn render_workbench_gui_with_title(
     let title = format!("§6{base_title} ({}/{})", cur_page + 1, total_pages);
     let mut view = GuiView::new(title, 6);
 
-    // Top-center workbench info badge (slot 4)
     let info_lore = if zh {
         vec![
             format!("§7当前工作台配方: §e{}", wb_recipes.len()),
@@ -497,7 +432,6 @@ fn render_workbench_gui_with_title(
         .with_lore(info_lore),
     );
 
-    // 3×3 Crafting Matrix (slots 10, 11, 12, 19, 20, 21, 28, 29, 30)
     for (m_idx, &slot_pos) in MATRIX_SLOTS.iter().enumerate() {
         if let Some(key) = &session.matrix[m_idx] {
             let have = inv.count_item(key);
@@ -538,7 +472,6 @@ fn render_workbench_gui_with_title(
         }
     }
 
-    // Live Recipe Output Preview (slot 23) + Status Arrow (slot 22)
     if let Some(matched) = recipes.find_match(session.craft_type, &session.matrix) {
         let required = required_ingredients_for_recipe(matched);
         let mut all_ok = true;
@@ -617,7 +550,6 @@ fn render_workbench_gui_with_title(
         );
     }
 
-    // Craft x1, Craft x64, Clear Matrix controls
     view.set_slot(
         CRAFT_X1_SLOT,
         GuiSlotItem::icon(
@@ -664,7 +596,6 @@ fn render_workbench_gui_with_title(
         .with_tag(SlotTag::ClearCraftingGrid),
     );
 
-    // Bottom Recipe Selector & Navigation Bar (Row 5: slots 45..=53)
     view.set_slot(
         PREV_RECIPE_PAGE_SLOT,
         GuiSlotItem::icon(
@@ -728,17 +659,11 @@ fn render_workbench_gui_with_title(
         .with_tag(SlotTag::NextPage),
     );
 
-    // Fill decorative panes for remaining empty slots
     view.fill_row_with_pane(5, "minecraft:black_stained_glass_pane");
     view.fill_empty_with_pane("minecraft:gray_stained_glass_pane");
     view
 }
 
-// ============================================================================
-// Click Handling
-// ============================================================================
-
-/// Processes a vanilla chest GUI click inside an active `WorkbenchSession`.
 pub fn handle_workbench_click(
     session: &mut WorkbenchSession,
     slot: usize,
@@ -773,7 +698,6 @@ pub fn handle_workbench_click(
         return WorkbenchClickOutcome::NoOp;
     }
 
-    // Quick-fill recipe selector slots
     if let Some(offset) = RECIPE_SLOTS.iter().position(|&s| s == slot) {
         let wb_recipes = recipes_for_workbench(recipes, session.craft_type);
         let total_pages = total_recipe_pages(wb_recipes.len());
@@ -786,7 +710,6 @@ pub fn handle_workbench_click(
         return WorkbenchClickOutcome::NoOp;
     }
 
-    // Matrix slot right-click clears that slot
     if let Some(matrix_idx) = MATRIX_SLOTS.iter().position(|&s| s == slot) {
         if matches!(click, ClickType::Right | ClickType::ShiftRight)
             && session.matrix[matrix_idx].is_some()
@@ -797,7 +720,6 @@ pub fn handle_workbench_click(
         return WorkbenchClickOutcome::NoOp;
     }
 
-    // Craft buttons & output slot
     if slot == CRAFT_X1_SLOT {
         return match recipes.find_match(session.craft_type, &session.matrix) {
             Some(recipe) => craft_from_inventory(recipe, 1, inv),
@@ -828,10 +750,6 @@ pub fn handle_workbench_click(
     WorkbenchClickOutcome::NoOp
 }
 
-// ============================================================================
-// Unit Tests
-// ============================================================================
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -847,7 +765,6 @@ mod tests {
         let recipes = build_full_recipe_registry(true);
         let inv = MockPlayerInventory::new();
 
-        // 1. EnhancedCraftingTable
         let s_enh_zh = WorkbenchSession::new(None, CraftType::EnhancedCraftingTable, true);
         let v_enh_zh = render_workbench_gui(&s_enh_zh, &recipes, &inv);
         assert_eq!(v_enh_zh.rows, 6);
@@ -858,7 +775,6 @@ mod tests {
         let v_enh_en = render_workbench_gui(&s_enh_en, &recipes, &inv);
         assert!(v_enh_en.title.contains("Enhanced Crafting Table"));
 
-        // 2. ExpansionWorkbench
         let s_exp_zh = WorkbenchSession::new(None, CraftType::ExpansionWorkbench, true);
         let v_exp_zh = render_workbench_gui(&s_exp_zh, &recipes, &inv);
         assert_eq!(v_exp_zh.rows, 6);
@@ -868,7 +784,6 @@ mod tests {
         let v_exp_en = render_workbench_gui(&s_exp_en, &recipes, &inv);
         assert!(v_exp_en.title.contains("Expansion Workbench"));
 
-        // 3. QuantumWorkbench
         let s_q_zh = WorkbenchSession::new(None, CraftType::QuantumWorkbench, true);
         let v_q_zh = render_workbench_gui(&s_q_zh, &recipes, &inv);
         assert_eq!(v_q_zh.rows, 6);
@@ -878,7 +793,6 @@ mod tests {
         let v_q_en = render_workbench_gui(&s_q_en, &recipes, &inv);
         assert!(v_q_en.title.contains("Quantum Workbench"));
 
-        // 4. StorageUnitUpgradeTable
         let s_up_zh = WorkbenchSession::new(
             Some(BlockCoord::new("minecraft:overworld", 10, 64, -5)),
             CraftType::ExpansionWorkbench,
@@ -903,7 +817,6 @@ mod tests {
         let wb_recipes = recipes_for_workbench(&recipes, CraftType::ExpansionWorkbench);
         assert!(wb_recipes.len() > RECIPE_SLOTS.len());
 
-        // Page 0 -> PrevPage is NoOp
         assert_eq!(
             handle_workbench_click(
                 &mut session,
@@ -915,7 +828,6 @@ mod tests {
             WorkbenchClickOutcome::NoOp
         );
 
-        // NextPage advances to page 1
         assert_eq!(
             handle_workbench_click(
                 &mut session,
@@ -928,7 +840,6 @@ mod tests {
         );
         assert_eq!(session.recipe_page, 1);
 
-        // Clicking first quick-fill slot on page 1 populates matrix with recipe #6
         let expected_recipe = wb_recipes[RECIPE_SLOTS.len()];
         assert_eq!(
             handle_workbench_click(
@@ -942,7 +853,6 @@ mod tests {
         );
         assert_eq!(session.matrix, expected_recipe.inputs);
 
-        // Right-clicking a populated matrix slot clears just that slot
         let populated_idx = session
             .matrix
             .iter()
@@ -960,7 +870,6 @@ mod tests {
         );
         assert!(session.matrix[populated_idx].is_none());
 
-        // Clear Matrix clears all 9 slots
         assert_eq!(
             handle_workbench_click(
                 &mut session,
@@ -973,7 +882,6 @@ mod tests {
         );
         assert!(session.matrix.iter().all(Option::is_none));
 
-        // Close returns Close
         assert_eq!(
             handle_workbench_click(&mut session, CLOSE_SLOT, ClickType::Left, &recipes, &mut inv),
             WorkbenchClickOutcome::Close
@@ -992,7 +900,6 @@ mod tests {
         let mut session = WorkbenchSession::new(None, recipe.craft_type, true);
         session.load_recipe(recipe);
 
-        // Empty inventory -> MissingIngredients
         let mut inv = MockPlayerInventory::new();
         let view_missing = render_workbench_gui(&session, &recipes, &inv);
         let out_slot = view_missing.slots[OUTPUT_SLOT].as_ref().unwrap();
@@ -1013,18 +920,15 @@ mod tests {
             other => panic!("expected MissingIngredients, got {other:?}"),
         }
 
-        // Give exact ingredients for 5 crafts
         for (k, amt) in &reqs {
             inv.give_item(k, amt * 5);
         }
 
-        // Preview now shows green checkmarks and glint
         let view_ready = render_workbench_gui(&session, &recipes, &inv);
         let out_ready = view_ready.slots[OUTPUT_SLOT].as_ref().unwrap();
         assert!(out_ready.glint);
         assert!(out_ready.lore.iter().any(|l| l.contains("§a✔")));
 
-        // Craft x1 via OUTPUT_SLOT Left-click
         let res_x1 = handle_workbench_click(
             &mut session,
             OUTPUT_SLOT,
@@ -1040,7 +944,6 @@ mod tests {
             }
         );
 
-        // Craft x64 via Shift-Left on OUTPUT_SLOT -> crafts remaining 4x
         let res_x64 = handle_workbench_click(
             &mut session,
             OUTPUT_SLOT,
@@ -1063,7 +966,6 @@ mod tests {
             assert_eq!(inv.count_item(k), 0);
         }
 
-        // Craft x64 button when inventory is now empty -> MissingIngredients
         assert!(matches!(
             handle_workbench_click(
                 &mut session,
@@ -1080,9 +982,6 @@ mod tests {
     fn multi_step_survival_progression_crafting() {
         let recipes = build_full_recipe_registry(true);
 
-        // Pick a real multi-step Networks chain:
-        // Step 1: Craft NTW_OPTIC_GLASS
-        // Step 2: Craft NTW_OPTIC_CABLE (uses NTW_OPTIC_GLASS)
         let r_glass = recipes
             .get_recipe("ne:ntw_optic_glass")
             .expect("NTW_OPTIC_GLASS recipe");
@@ -1101,7 +1000,6 @@ mod tests {
         let crafts_needed_for_glass =
             (glass_needed + r_glass.output.amount - 1) / r_glass.output.amount;
 
-        // Seed player inventory with raw ingredients for Step 1 + non-glass ingredients for Step 2
         let mut inv = MockPlayerInventory::new();
         for (k, amt) in required_ingredients_for_recipe(r_glass) {
             inv.give_item(&k, amt * crafts_needed_for_glass);
@@ -1112,7 +1010,6 @@ mod tests {
             }
         }
 
-        // Step 1: Open workbench for NTW_OPTIC_GLASS and craft enough via CRAFT_X64_SLOT
         let mut session1 = WorkbenchSession::new(None, r_glass.craft_type, true);
         session1.load_recipe(r_glass);
         let step1 = handle_workbench_click(
@@ -1125,7 +1022,6 @@ mod tests {
         assert!(matches!(step1, WorkbenchClickOutcome::Crafted { .. }));
         assert!(inv.count_item(&glass_key) >= glass_needed);
 
-        // Step 2: Open workbench for NTW_OPTIC_CABLE and craft 1x
         let mut session2 = WorkbenchSession::new(None, r_cable.craft_type, true);
         session2.load_recipe(r_cable);
         let step2 = handle_workbench_click(

@@ -81,7 +81,6 @@ pub fn now_epoch_millis() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// Thread-safe single-file SQLite persistence (`data.db`) covering `players`, `homes`, `warps`, `cooldowns`.
 pub struct Database {
     conn: Mutex<Connection>,
 }
@@ -865,10 +864,9 @@ impl Database {
     }
 }
 
-/// Zero-SQL in-memory cache of warp metadata and online players' home names for fast tab completion.
 #[derive(Default)]
 pub struct PositionCache {
-    warps: RwLock<BTreeMap<String, String>>, // lowercase or canonical name -> creator_uuid string
+    warps: RwLock<BTreeMap<String, String>>,
     homes: RwLock<HashMap<u128, Vec<String>>>,
 }
 
@@ -975,7 +973,6 @@ mod tests {
             pitch: 0.0,
         };
 
-        // Underscore exact match check (guard against LIKE '_' wildcard bug!)
         assert!(matches!(
             db.upsert_home(alice, "my_base", &pos1, Some(2), true, true)
                 .unwrap(),
@@ -994,14 +991,12 @@ mod tests {
                 .unwrap(),
             UpsertHomeResult::LimitReached { max: 2 }
         ));
-        // Overwriting existing does not hit limit.
         assert!(matches!(
             db.upsert_home(alice, "my_base", &pos1, Some(2), true, true)
                 .unwrap(),
             UpsertHomeResult::Updated
         ));
 
-        // Public warps: Bob cannot delete Alice's warp unless can_delete_any = true.
         assert!(matches!(
             db.upsert_warp(alice, "spawn_plaza", &pos1, Some("Main hub"), Some(3), true, false, true)
                 .unwrap(),
@@ -1033,7 +1028,6 @@ mod tests {
             DeleteWarpResult::Deleted
         ));
 
-        // Cooldowns upsert + remaining
         db.set_cooldown(alice, "rtp", 30).unwrap();
         let rem = db.get_cooldown_remaining_ms(alice, "rtp").unwrap();
         assert!(rem > 20_000 && rem <= 30_000);

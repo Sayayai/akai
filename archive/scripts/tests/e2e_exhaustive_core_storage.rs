@@ -1,8 +1,3 @@
-//! Exhaustive Component Test Suite 1:
-//! Core Config Toggle & Hot-Reload, Types (DimKey/BlockCoord/ItemKey FNV-1a),
-//! Items/Recipes Catalog (318+ items, 316+ recipes), Topology & Power,
-//! Storage & CellNet (all 9 backends, anti-dupe, two-pass void_excess),
-//! and SQLite WAL Persistence (batched flush, atomic backup, all 10 ne_* tables).
 
 use std::collections::HashSet;
 
@@ -82,18 +77,15 @@ backup_keep = 999
     module.on_server_started(Some(&tmp_dir), &tmp_dir, &ncfg);
     assert!(!module.is_db_open(), "DB must stay closed when started disabled");
 
-    // Hot-reload false -> true
     ncfg.enabled = true;
     module.on_config_reloaded(&ncfg);
     assert!(module.is_db_open(), "DB must open cleanly on hot-reload false -> true");
     assert!(tmp_dir.join("networks.db").exists());
 
-    // Hot-reload true -> false
     ncfg.enabled = false;
     module.on_config_reloaded(&ncfg);
     assert!(!module.is_db_open(), "DB must close cleanly on hot-reload true -> false");
 
-    // Hot-reload false -> true again
     ncfg.enabled = true;
     module.on_config_reloaded(&ncfg);
     assert!(module.is_db_open());

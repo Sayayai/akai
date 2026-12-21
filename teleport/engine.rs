@@ -123,7 +123,6 @@ impl TeleportEngine {
 
     pub fn on_attack_entity(&self, host: &mut dyn ServerHost, _event: &mut AttackEntityEvent<'_>) {
         if let Some(player) = host.players().acting_player() {
-            // Attacking cancels post-teleport invulnerability early to match fair PvP expectations.
             self.invuln_until
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())

@@ -42,7 +42,6 @@ pub const MOB_CAP_CATEGORIES: &[(&str, MobCategory)] = &[
 #[derive(Default)]
 pub struct HudProvider {
     registered: Mutex<HashSet<u128>>,
-    /// Player UUID -> enabled loggers (`"tps"`, `"mob_caps"`).
     logger_subs: Mutex<HashMap<u128, Vec<&'static str>>>,
     last_weather: Mutex<Option<(bool, bool)>>,
     tick_counter: AtomicU64,
@@ -135,7 +134,6 @@ impl HudProvider {
             C2S_RECIPE_MANAGER_REQUEST => {
                 let _ = decode_servux_data_nbt(&mut reader)?;
                 let mut root = Compound::new();
-                // Horizon exposes numeric recipe tokens; emit valid RecipeManager envelope cleanly.
                 root.insert("RecipeManager".into(), Tag::List(Vec::new()));
                 let _ = splitter.send_split_compound(
                     host,
@@ -185,7 +183,6 @@ impl HudProvider {
         }
         let tick = self.tick_counter.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
 
-        // 1. Periodic weather update to registered HUD clients
         if tick.is_multiple_of(cfg.servux.hud_update_interval.max(1)) {
             if let Some(overworld) = find_overworld(host) {
                 let raining = overworld.is_raining(host).unwrap_or(false);
@@ -232,7 +229,6 @@ impl HudProvider {
             }
         }
 
-        // 2. Data loggers (`tps` & `mob_caps`)
         if !cfg.servux.hud_loggers_enabled
             || !tick.is_multiple_of(cfg.servux.hud_logger_interval.max(1))
         {
@@ -353,7 +349,6 @@ fn build_spawn_and_meta(
             set_i32(&mut nbt, "spawnPosY", respawn.pos[1]);
             set_i32(&mut nbt, "spawnPosZ", respawn.pos[2]);
         }
-        // Strictly gate world seed on BOTH config and `SERVUX_HUD_SEED` permission.
         if cfg.servux.hud_share_seed
             && permissions::has_perm(host, player, &SERVUX_HUD_SEED)
             && let Some(seed) = overworld.seed(host)
@@ -404,7 +399,6 @@ fn build_mob_caps_compound(host: &dyn ServerHost) -> Compound {
             continue;
         }
 
-        // Count unique loaded spawnable chunks around non-spectator players in this dimension (8-chunk radius = 17x17 = 289 chunks).
         let mut visited_chunks = HashSet::new();
         let mut spawnable_chunks = 0i32;
         for p in &players {
@@ -480,7 +474,7 @@ pub fn encode_mob_cap_entry(
         limits.underground_water_creature as i32,
         limits.water_creature as i32,
         limits.water_ambient as i32,
-        -1, // MobCategory::Misc has no cap
+        -1,
     ];
 
     let mut cap_list = Vec::with_capacity(8);

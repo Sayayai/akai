@@ -1,4 +1,3 @@
-//! Module E2E: Info / Tab HUD (`info/` Carpet-style TPS, MSPT, 8-category mobcaps, colors & toggles).
 
 use akai::config::InfoConfig;
 use akai::modules::info::tab_hud::{
@@ -12,7 +11,6 @@ fn tab_hud_carpet_layout_multiplayer_scaling_and_colors() {
     let cfg = InfoConfig::default();
     assert_eq!(build_tab_header(&cfg).plain(), "");
 
-    // Multi-player chunk scaling (3289 spawnable chunks -> matches real Carpet Tab screenshot)
     let counts = [1402, 398, 103, 18, 41, 44, 40, 0];
     let caps = build_mobcaps(&counts, 3289, &SpawnLimits::VANILLA);
     assert_eq!(caps.slots[0], MobCapSlot { current: 1402, cap: 796 });
@@ -30,7 +28,6 @@ fn tab_hud_carpet_layout_multiplayer_scaling_and_colors() {
         "TPS: 20.0 MSPT: 24.7\n1402/796,398/113,103/170,18/56,41/56,44/56,40/227"
     );
 
-    // Health & heatmap color thresholds
     assert_eq!(tps_color(20.0), "green");
     assert_eq!(tps_color(17.5), "yellow");
     assert_eq!(tps_color(11.0), "red");
@@ -64,7 +61,6 @@ fn tab_hud_toggles_and_client_localized_online_line() {
         "Online: 4"
     );
 
-    // All lines disabled -> empty footer
     custom.show_online_count = false;
     assert_eq!(build_tab_footer(&custom, 20.0, 5.0, None, 4, "zh_cn").plain(), "");
 }

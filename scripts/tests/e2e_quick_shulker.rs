@@ -1,5 +1,3 @@
-//! Module E2E: QuickShulker (17 colors, Ender Chest, 7 workstations, 11 excluded blocks,
-//! NBT bundling overflow, inventory & container right-click deferred queue, anti-nesting).
 
 use akai::config::QuickShulkerConfig;
 use akai::modules::quick_shulker::bundling::{
@@ -71,7 +69,6 @@ fn registry_whitelist_sub_toggles_and_excluded_blocks() {
         })
     );
 
-    // Individual sub-toggles isolate cleanly
     let mut only_shulker = QuickShulkerConfig::default();
     only_shulker.ender_chest = false;
     only_shulker.crafting_table = false;
@@ -81,7 +78,6 @@ fn registry_whitelist_sub_toggles_and_excluded_blocks() {
     assert!(classify_item_id("minecraft:crafting_table", &single, &only_shulker).is_none());
     assert!(classify_item_id("minecraft:anvil", &single, &only_shulker).is_none());
 
-    // All 7 native workstation blocks + 3 anvil states
     for station in [
         "minecraft:crafting_table",
         "minecraft:stonecutter",
@@ -99,7 +95,6 @@ fn registry_whitelist_sub_toggles_and_excluded_blocks() {
         ));
     }
 
-    // All 11 excluded blocks must NOT open
     for removed in [
         "minecraft:furnace",
         "minecraft:smoker",
@@ -128,7 +123,6 @@ fn bundling_overflow_and_inventory_and_container_right_click_queue() {
     let cobble_key = host.item_key(&Identifier::parse("minecraft:cobblestone").unwrap()).unwrap();
     let diamond_key = host.item_key(&Identifier::parse("minecraft:diamond").unwrap()).unwrap();
 
-    // 1. Bundling overflow conservation across 27 slots
     let mut shulker = ItemStack::new(shulker_key, 1).unwrap();
     let mut full_slots: Vec<Option<ItemStack>> = (0..27)
         .map(|i| Some(ItemStack::new(cobble_key, if i == 26 { 60 } else { 64 }).unwrap()))
@@ -146,14 +140,12 @@ fn bundling_overflow_and_inventory_and_container_right_click_queue() {
     assert!(!changed2);
     assert_eq!(rem2.as_ref().map(|s| s.count()), Some(3));
 
-    // 2. Inventory (window 0) & Container (window != 0) right-click deferred queue
     let player_uuid = 0x5555_6666u128;
     host.join(player_uuid, 10);
     let cfg = QuickShulkerConfig::default();
     let menus = MenuManager::default();
     let queue = PendingContainerQueue::default();
 
-    // Right-click shulker in player inventory (window 0, empty cursor)
     let mut ev_inv = ContainerClickEvent {
         player: player_uuid,
         window: 0,
@@ -172,7 +164,6 @@ fn bundling_overflow_and_inventory_and_container_right_click_queue() {
     assert_eq!(drained[0].slot, 36);
     assert_eq!(drained[0].kind, PendingContainerActionKind::Open);
 
-    // Right-click shulker inside open chest (window 2, empty cursor)
     let mut ev_chest = ContainerClickEvent {
         player: player_uuid,
         window: 2,
@@ -189,7 +180,6 @@ fn bundling_overflow_and_inventory_and_container_right_click_queue() {
     assert_eq!(drained2[0].slot, 13);
     assert_eq!(drained2[0].kind, PendingContainerActionKind::Open);
 
-    // Right-click shulker inside chest with diamonds on cursor -> Bundle queued
     let diamonds = ItemStack::new(diamond_key, 5).unwrap();
     let mut ev_bundle = ContainerClickEvent {
         player: player_uuid,
@@ -204,7 +194,6 @@ fn bundling_overflow_and_inventory_and_container_right_click_queue() {
     assert_eq!(handle_container_click_with_perm(&mut host, &mut ev_bundle, &cfg, &menus, &queue, true), Flow::Cancel);
     assert_eq!(queue.drain()[0].kind, PendingContainerActionKind::Bundle);
 
-    // Anti-nesting: shulker on cursor clicking shulker is ignored
     let mut ev_nest = ContainerClickEvent {
         player: player_uuid,
         window: 2,
@@ -218,7 +207,6 @@ fn bundling_overflow_and_inventory_and_container_right_click_queue() {
     assert_eq!(handle_container_click_with_perm(&mut host, &mut ev_nest, &cfg, &menus, &queue, true), Flow::Continue);
     assert!(queue.is_empty());
 
-    // Permission denied or disabled module passes through cleanly
     let mut ev_noperm = ContainerClickEvent {
         player: player_uuid,
         window: 0,

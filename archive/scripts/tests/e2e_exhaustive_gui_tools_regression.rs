@@ -1,10 +1,3 @@
-//! Exhaustive Component Test Suite 3:
-//! GridSearchEngine (ASCII/CJK/Pinyin/Sort/strip_color_codes),
-//! GuiEffectBatch QuantumDeposit/DepositAll & pending_input cleanup,
-//! All Survival Workbenches rendering,
-//! All 18+ Tools (canonical IDs, ItemMover anti-overwrite, AdminDebugger OP check),
-//! Commands & Tab-Completion, World Bridge Furnace Fuel fix,
-//! and Existing Akai Module Audit Regression Checks.
 
 use akai::modules::networks::commands::{
     CommandContext, execute_command, parse_command_tokens, suggest_arguments,
@@ -212,7 +205,6 @@ fn test_commands_tab_completion_world_bridge_fuel_and_akai_regressions() {
     let sugg = suggest_arguments(&["gi"], true, &[], &[]);
     assert!(sugg.iter().any(|s| s == "give"));
 
-    // World Bridge furnace fuel fix: wooden slabs YES, stone/mineral slabs NO!
     assert!(is_vanilla_furnace_block("minecraft:blast_furnace"));
     assert!(is_vanilla_container_block("minecraft:barrel"));
     assert!(is_vanilla_furnace_fuel("minecraft:oak_slab"));
@@ -223,13 +215,11 @@ fn test_commands_tab_completion_world_bridge_fuel_and_akai_regressions() {
     assert!(!is_vanilla_furnace_fuel("minecraft:deepslate_brick_slab"));
     assert!(!is_vanilla_furnace_fuel("minecraft:quartz_slab"));
 
-    // Existing Akai module regression: UTF-8 safe is_shulker_box_id
     assert!(is_shulker_box_id("minecraft:shulker_box"));
     assert!(is_shulker_box_id("minecraft:cyan_shulker_box"));
     assert!(!is_shulker_box_id("minecraft:潜影盒_shulker"));
     assert!(!is_shulker_box_id("潜影盒"));
 
-    // i18n zero-alloc lookup & synced keys
     let placed_zh = i18n::get_for("zh-CN", "networks.placed");
     assert_ne!(placed_zh, "networks.placed");
     let list_hdr_en = i18n::get_for("en-US", "networks.cmd.list_header");

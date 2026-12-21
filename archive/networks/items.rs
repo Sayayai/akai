@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 
 use super::types::{CraftType, ItemKey, NodeType};
 
-/// Logical category grouping for Networks & NetworksExpansion items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemCategory {
@@ -87,7 +86,6 @@ impl ItemCategory {
     }
 }
 
-/// Static definition of a Networks / NetworksExpansion item, block, machine, or tool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NetworkItemDef {
     pub id: &'static str,
@@ -108,7 +106,6 @@ pub struct NetworkItemDef {
     pub is_tool: bool,
 }
 
-/// Static 3x3 recipe definition supporting both vanilla `"minecraft:..."` and custom `"NTW_..."` IDs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NetworkRecipeDef {
     pub output_id: &'static str,
@@ -213,7 +210,6 @@ fn catalog_index() -> &'static ItemCatalogIndex {
     })
 }
 
-/// Zero-allocation stack-buffer uppercase lookup helper for ASCII IDs (<= 128 bytes).
 #[inline]
 fn with_ascii_upper<R>(s: &str, f: impl FnOnce(&str) -> R) -> R {
     let bytes = s.as_bytes();
@@ -233,12 +229,10 @@ fn with_ascii_upper<R>(s: &str, f: impl FnOnce(&str) -> R) -> R {
     }
 }
 
-/// Returns the complete registry of all Networks & NetworksExpansion items.
 pub fn all_items() -> &'static [NetworkItemDef] {
     ITEMS
 }
 
-/// Finds an item definition by its canonical NetworksExpansion ID (case-insensitive, O(1), zero-alloc).
 #[inline]
 pub fn find_item(id: &str) -> Option<&'static NetworkItemDef> {
     let trimmed = id.trim();
@@ -246,7 +240,6 @@ pub fn find_item(id: &str) -> Option<&'static NetworkItemDef> {
     with_ascii_upper(trimmed, |upper| idx.by_upper_id.get(upper).copied())
 }
 
-/// Returns all item definitions belonging to the specified category (O(1) cached slice).
 pub fn items_by_category(cat: ItemCategory) -> Vec<&'static NetworkItemDef> {
     catalog_index()
         .by_category
@@ -255,7 +248,6 @@ pub fn items_by_category(cat: ItemCategory) -> Vec<&'static NetworkItemDef> {
         .unwrap_or_default()
 }
 
-/// Zero-allocation slice accessor for item definitions belonging to a category.
 #[inline]
 pub fn items_by_category_slice(cat: ItemCategory) -> &'static [&'static NetworkItemDef] {
     catalog_index()
@@ -265,17 +257,14 @@ pub fn items_by_category_slice(cat: ItemCategory) -> &'static [&'static NetworkI
         .unwrap_or(&[])
 }
 
-/// Returns the complete registry of all Networks & NetworksExpansion crafting recipes.
 pub fn all_recipes() -> &'static [NetworkRecipeDef] {
     RECIPES
 }
 
-/// Returns all recipes that produce the given `output_id` (case-insensitive, O(1)).
 pub fn recipes_for_output(id: &str) -> Vec<&'static NetworkRecipeDef> {
     recipes_for_output_slice(id).to_vec()
 }
 
-/// Zero-allocation slice accessor for recipes producing `output_id`.
 #[inline]
 pub fn recipes_for_output_slice(id: &str) -> &'static [&'static NetworkRecipeDef] {
     let trimmed = id.trim();
@@ -288,7 +277,6 @@ pub fn recipes_for_output_slice(id: &str) -> &'static [&'static NetworkRecipeDef
     })
 }
 
-/// Matches a 3x3 crafting grid against registered recipes for the given `craft_type` (partitioned by CraftType).
 pub fn match_recipe(
     craft_type: CraftType,
     grid: &[Option<ItemKey>; 9],
@@ -322,8 +310,6 @@ fn slot_matches(expected: &str, actual: Option<&ItemKey>) -> bool {
     }
 }
 
-/// Converts a `NetworkItemDef` into a canonical `ItemKey` localized to Chinese (`zh = true`)
-/// or English (`zh = false`).
 pub fn to_item_key(def: &NetworkItemDef, zh: bool) -> ItemKey {
     let display_name = if zh { def.name_zh } else { def.name_en };
     let lore: Vec<String> = if zh {
@@ -334,13 +320,9 @@ pub fn to_item_key(def: &NetworkItemDef, zh: bool) -> ItemKey {
     ItemKey::custom(def.vanilla_item, def.id, Some(display_name.to_string())).with_lore(lore)
 }
 
-/// Returns the exact vanilla Minecraft 26.3 block ID (`"minecraft:..."`) to place
-/// in the world when a player places a block item (`def.node_type.is_some()`).
-/// Returns `None` for non-placeable items, tools, and crafting materials.
 pub fn vanilla_block_for_item(def: &NetworkItemDef) -> Option<&'static str> {
     let node_type = def.node_type?;
     let block = match node_type {
-        // Core Network
         NodeType::Controller => "minecraft:lodestone",
         NodeType::Bridge => {
             if def.vanilla_block.ends_with("_stained_glass")
@@ -355,24 +337,20 @@ pub fn vanilla_block_for_item(def: &NetworkItemDef) -> Option<&'static str> {
         NodeType::Cell => "minecraft:honeycomb_block",
         NodeType::GreedyBlock | NodeType::AdvancedGreedyBlock => "minecraft:shroomlight",
 
-        // Monitors
         NodeType::StorageMonitor
         | NodeType::InputOnlyMonitor
         | NodeType::OutputOnlyMonitor
         | NodeType::SwitchingMonitor
         | NodeType::DriveMonitor => "minecraft:observer",
 
-        // Storage & Drawers
         NodeType::QuantumStorage | NodeType::SimpleStorageChest => "minecraft:barrel",
         NodeType::NetworksDrawer => "minecraft:chiseled_bookshelf",
 
-        // CellNet
         NodeType::CellDrive | NodeType::EnderDrive => "minecraft:ender_chest",
         NodeType::CellCleaner => "minecraft:cartography_table",
         NodeType::CellConverter => "minecraft:smithing_table",
         NodeType::CellQuantumConverter => "minecraft:chiseled_deepslate",
 
-        // Item Transport / Cargo / Line Transfer
         NodeType::Import
         | NodeType::AdvancedImport
         | NodeType::Grabber
@@ -393,23 +371,19 @@ pub fn vanilla_block_for_item(def: &NetworkItemDef) -> Option<&'static str> {
         NodeType::Paster => "minecraft:green_glazed_terracotta",
         NodeType::Purger | NodeType::AdvancedPurger => "minecraft:observer",
 
-        // Chain Transport
         NodeType::ChainGrabber | NodeType::ChainPusher | NodeType::ChainTransceiver => {
             "minecraft:iron_bars"
         }
 
-        // Power
         NodeType::PowerNode => "minecraft:lightning_rod",
         NodeType::PowerOutlet | NodeType::LinePowerOutlet => "minecraft:redstone_lamp",
         NodeType::PowerDisplay => "minecraft:tinted_glass",
 
-        // Wireless
         NodeType::WirelessTransmitter | NodeType::AdvancedWirelessTransmitter => {
             "minecraft:end_rod"
         }
         NodeType::WirelessReceiver => "minecraft:purpur_pillar",
 
-        // Automation & Assembly
         NodeType::Crafter
         | NodeType::AssemblyDrive
         | NodeType::AssemblyMonitor
@@ -417,7 +391,6 @@ pub fn vanilla_block_for_item(def: &NetworkItemDef) -> Option<&'static str> {
         NodeType::Encoder => "minecraft:loom",
         NodeType::Decoder => "minecraft:deepslate_tiles",
 
-        // Management & Utilities
         NodeType::QuantumManager => "minecraft:nether_wart_block",
         NodeType::DrawerManager => "minecraft:warped_wart_block",
         NodeType::CrafterManager => "minecraft:crafting_table",
@@ -428,7 +401,6 @@ pub fn vanilla_block_for_item(def: &NetworkItemDef) -> Option<&'static str> {
         NodeType::DueMachine => "minecraft:target",
         NodeType::Offsetter => "minecraft:grindstone",
 
-        // Workbenches
         NodeType::NetworkCraftingTable => "minecraft:crafting_table",
         NodeType::ExpansionWorkbench => "minecraft:smithing_table",
         NodeType::QuantumWorkbench => "minecraft:enchanting_table",
@@ -8315,7 +8287,6 @@ mod tests {
 
     #[test]
     fn every_survival_item_has_a_recipe_and_no_grid_collisions() {
-        // Strictly admin-only debug tools (RecipeType.NULL + op-only in NetworksExpansion)
         const ADMIN_ONLY_IDS: &[&str] = &["NTW_DEBUG_STICK"];
 
         let recipe_outputs: HashSet<&str> = all_recipes().iter().map(|r| r.output_id).collect();
@@ -8335,7 +8306,6 @@ mod tests {
             missing
         );
 
-        // Ensure no two recipes share the exact same (craft_type, ingredients) grid
         let mut seen_grids: HashSet<(CraftType, [&str; 9])> = HashSet::new();
         for recipe in all_recipes() {
             assert!(
@@ -8346,7 +8316,6 @@ mod tests {
             );
         }
 
-        // Verify full survival craftability reachability starting from vanilla minecraft:* items
         let mut craftable: HashSet<&str> = HashSet::new();
         loop {
             let mut progressed = false;
@@ -8412,7 +8381,6 @@ mod tests {
             }
         }
 
-        // Spot-check key canonical vanilla Minecraft 26.3 block mappings
         assert_eq!(
             vanilla_block_for_item(find_item("NTW_CONTROLLER").unwrap()),
             Some("minecraft:lodestone")

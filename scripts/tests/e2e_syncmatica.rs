@@ -1,5 +1,3 @@
-//! Module E2E: Syncmatica Protocol (2-player handshake, chunked upload with MD5 verification,
-//! broadcast, download, quota enforcement, path traversal guard, and restart persistence).
 
 use std::fs;
 use std::path::PathBuf;
@@ -47,7 +45,6 @@ fn syncmatica_two_player_upload_broadcast_quota_path_guard_and_restart() {
     let syncmatics_dir = dir.join("syncmatics");
     let placements_path = dir.join("world").join("syncmatica").join("placements.json");
 
-    // Path traversal guard strips directory prefixes and rejects traversal tokens
     assert_eq!(clean_file_name("../../etc/passwd.litematic").unwrap(), "passwd");
     assert_eq!(clean_file_name("..\\..\\evil.litematic").unwrap(), "evil");
     assert!(clean_file_name("..").is_err());
@@ -55,7 +52,6 @@ fn syncmatica_two_player_upload_broadcast_quota_path_guard_and_restart() {
     assert!(clean_file_name("").is_err());
     assert_eq!(clean_file_name("pavilion.litematic").unwrap(), "pavilion");
 
-    // Wire envelope round-trip & feature negotiation
     let env = encode_envelope(PacketType::RegisterVersion, b"0.3.20");
     let (ptype, body) = decode_envelope(&env).unwrap();
     assert_eq!(ptype, PacketType::RegisterVersion);
@@ -76,7 +72,6 @@ fn syncmatica_two_player_upload_broadcast_quota_path_guard_and_restart() {
     cfg.syncmatica.max_placements_per_player = 2;
     cfg.syncmatica.max_placements_global = 4;
 
-    // 48 KiB synthetic .litematic payload (multi-chunk 16 KiB upload!)
     let schematic_bytes: Vec<u8> = (0..49_152u32).map(|i| ((i * 17 + 3) & 0xff) as u8).collect();
     let hash_u128 = syncmatica_file_hash(&schematic_bytes);
     let placement_id = 0xabcd_ef01_2345_6789_0123_4567_89ab_cdefu128;
@@ -106,7 +101,6 @@ fn syncmatica_two_player_upload_broadcast_quota_path_guard_and_restart() {
         sub_region_data: Vec::new(),
     };
 
-    // Full 2-player exchange
     {
         let mut engine = ExchangeEngine::default();
         engine
@@ -148,7 +142,6 @@ fn syncmatica_two_player_upload_broadcast_quota_path_guard_and_restart() {
         }
         sink.sent.clear();
 
-        // Alice registers metadata -> server responds with RequestDownload
         let mut meta_w = WireWriter::new();
         encode_metadata(&placement, &FeatureSet::server_supported(), &mut meta_w).unwrap();
         let upload_perms = CallerPermissions {
@@ -170,7 +163,6 @@ fn syncmatica_two_player_upload_broadcast_quota_path_guard_and_restart() {
             *u == alice && decode_envelope(raw).is_ok_and(|(t, _)| t == PacketType::RequestDownload)
         }));
 
-        // Alice streams 16 KiB chunks then FinishedLitematic
         for chunk in schematic_bytes.chunks(16_384) {
             let mut w = WireWriter::new();
             w.write_uuid(placement_id);
@@ -205,7 +197,6 @@ fn syncmatica_two_player_upload_broadcast_quota_path_guard_and_restart() {
         assert_eq!(engine.storage.len(), 1);
         assert!(syncmatics_dir.join(format!("{}.litematic", placement.hash)).is_file());
 
-        // Quota checks on storage
         assert_eq!(player_placement_count(&engine.storage, alice), 1);
         assert_eq!(player_used_bytes(&engine.storage, alice), 49_152);
         assert!(check_upload_bytes(&cfg, &engine.storage, alice, 60_000, false).is_err());
@@ -215,7 +206,6 @@ fn syncmatica_two_player_upload_broadcast_quota_path_guard_and_restart() {
         engine.on_server_stopping();
     }
 
-    // Simulated server restart: placements.json reloads cleanly
     let reloaded = PlacementStorage::load(&placements_path).expect("reload placements.json");
     assert_eq!(reloaded.len(), 1);
     let p = reloaded.get(&placement.id).expect("placement persisted");

@@ -11,8 +11,6 @@ use super::types::{
     AccessMode, BlockCoord, ItemKey, ItemRequest, MatchOption, NodeType, SortOrder,
 };
 
-/// Structured side-effect summary returned after applying a [`ToolResult`] to the in-memory
-/// network graph and storage registry.
 #[derive(Clone, Debug, Default)]
 pub struct ToolRuntimeOutcome {
     pub messages: Vec<ToolMessage>,
@@ -25,9 +23,6 @@ pub struct ToolRuntimeOutcome {
     pub debug_toggled: Option<bool>,
 }
 
-/// Applies EVERY [`ToolEffect`] emitted by `networks/tools.rs` to the live `NetworkGraph`,
-/// `StorageRegistry`, `crayon_controllers`, and `debug_mode`, returning all host-level follow-up
-/// actions (messages, GUI opening, item grants, world block clearing, and persistence dirty sets).
 pub fn apply_all_tool_effects(
     result: ToolResult,
     graph: &mut NetworkGraph,
@@ -341,8 +336,6 @@ pub fn apply_all_tool_effects(
     outcome
 }
 
-/// Builds a [`TargetedStorageSnapshot`] for `/networks storage info|add|reduce` when the player
-/// is targeting a Quantum Storage or Networks Drawer at `coord`.
 pub fn build_targeted_storage_snapshot(
     coord: &BlockCoord,
     storage: &StorageRegistry,
@@ -384,9 +377,6 @@ pub fn build_targeted_storage_snapshot(
     None
 }
 
-/// Builds a live [`NetworkStatsSummary`] for `/networks inspect` (and probe/crayon tools) by
-/// resolving the controller connected to `coord`, discovering its topology, aggregating power,
-/// and counting per-network storage units and distinct stored item types.
 pub fn build_inspected_network_stats(
     coord: &BlockCoord,
     graph: &mut NetworkGraph,
@@ -433,11 +423,6 @@ pub fn build_inspected_network_stats(
     })
 }
 
-/// Applies `/networks storage add <amount>` (`delta > 0`) or `/networks storage reduce <amount>`
-/// (`delta < 0`) to a targeted Quantum Storage or Networks Drawer at `coord`.
-///
-/// Returns `Some((previous_total, new_total))` if a Quantum Storage or Drawer exists at `coord`,
-/// or `None` if `coord` is not a targeted Quantum Storage or Drawer.
 pub fn apply_storage_command_mutation(
     coord: &BlockCoord,
     delta: i64,
@@ -493,10 +478,6 @@ pub fn apply_storage_command_mutation(
 
     None
 }
-
-// ---------------------------------------------------------------------------
-// Internal Helpers
-// ---------------------------------------------------------------------------
 
 fn push_unique(list: &mut Vec<BlockCoord>, coord: BlockCoord) {
     if !list.contains(&coord) {
@@ -666,10 +647,6 @@ fn deposit_to_single_storage(
     0
 }
 
-// ---------------------------------------------------------------------------
-// Unit Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -711,7 +688,7 @@ mod tests {
             "NTW_STORAGE_MONITOR",
             NodeType::StorageMonitor,
         );
-        monitor.facing = Facing::East; // points from (1,64,0) -> (2,64,0)
+        monitor.facing = Facing::East;
         graph.place_machine(monitor);
         graph.place_machine(NetworkMachineData::new(
             grid_coord.clone(),
@@ -847,13 +824,11 @@ mod tests {
         );
         assert!(!outcome.give_items[0].0.nbt_bytes.is_empty());
 
-        // PasteItemFrameTemplate updated monitor template_items[0]
         assert_eq!(
             graph.get_machine(&mon_coord).unwrap().template_items[0],
             Some(iron)
         );
 
-        // Quantum storage started at 200, -50 (Extract) +10 (Deposit) -32 (FillContainer) = 128
         assert_eq!(storage.quantum_storages.get(&q_coord).unwrap().amount, 128);
         assert_eq!(
             storage
@@ -866,11 +841,9 @@ mod tests {
         assert!(outcome.dirty_quantums.contains(&q_coord));
         assert!(outcome.dirty_quantums.contains(&harvest_coord));
 
-        // BindChainTargets stored targets in machine.extra
         let chain_extra = &graph.get_machine(&chain_coord).unwrap().extra["bound_targets"];
         assert_eq!(chain_extra.as_array().unwrap().len(), 2);
 
-        // SetEnderDriveChannel updated storage & machine.extra
         assert_eq!(
             storage
                 .ender_drives
@@ -886,7 +859,6 @@ mod tests {
             serde_json::Value::String("alpha".to_string())
         );
 
-        // BindCollectRune stored player UUID on controller
         assert_eq!(
             graph.get_machine(&ctrl_coord).unwrap().extra["collect_rune_players"]
                 [0xABCDu128.to_string()],
@@ -908,12 +880,11 @@ mod tests {
         q.deposit(&diamond, 100, MatchOption::Exact, false);
         storage.quantum_storages.insert(q_coord.clone(), q);
 
-        let mut d = DrawerState::new(StorageUnitType::Tiny); // max_each = 256
+        let mut d = DrawerState::new(StorageUnitType::Tiny);
         d.deposit(&diamond, 100, MatchOption::Exact);
         d.deposit(&gold, 50, MatchOption::Exact);
         storage.drawers.insert(d_coord.clone(), d);
 
-        // Snapshots
         let q_snap = build_targeted_storage_snapshot(&q_coord, &storage).unwrap();
         assert_eq!(q_snap.amount, 100);
         assert_eq!(q_snap.limit, 1000);
@@ -926,7 +897,6 @@ mod tests {
 
         assert!(build_targeted_storage_snapshot(&empty_coord, &storage).is_none());
 
-        // Quantum add (clamped to limit) & reduce (clears unlocked item at 0)
         assert_eq!(
             apply_storage_command_mutation(&q_coord, 500, &mut storage),
             Some((100, 600))
@@ -941,7 +911,6 @@ mod tests {
         );
         assert!(storage.quantum_storages.get(&q_coord).unwrap().item.is_none());
 
-        // Drawer add across slots & reduce
         assert_eq!(
             apply_storage_command_mutation(&d_coord, 200, &mut storage),
             Some((150, 350))
@@ -952,7 +921,6 @@ mod tests {
         );
         assert_eq!(storage.drawers.get(&d_coord).unwrap().slots.len(), 1);
 
-        // Non-storage returns None
         assert_eq!(
             apply_storage_command_mutation(&empty_coord, 10, &mut storage),
             None

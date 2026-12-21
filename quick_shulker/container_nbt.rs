@@ -9,7 +9,6 @@ const BLOCK_ENTITY_DATA_COMPONENT_ID: &str = "minecraft:block_entity_data";
 const CONTAINER_LOOT_COMPONENT_ID: &str = "minecraft:container_loot";
 pub const MAX_NESTING_INSPECT_DEPTH: usize = 16;
 
-/// Reads `minecraft:container` slot entries from an `ItemStack` into a fixed-length vector.
 pub fn read_container_slots(
     stack: &ItemStack,
     host: &dyn Host,
@@ -40,7 +39,6 @@ pub fn read_container_slots(
     slots
 }
 
-/// Writes slots back into `minecraft:container` on `stack`.
 pub fn write_container_slots(
     stack: &mut ItemStack,
     host: &dyn Host,
@@ -82,7 +80,6 @@ pub fn write_container_slots(
         .map_err(|e| format!("failed to update container components: {e:?}"))
 }
 
-/// Checks whether `stack` is prohibited inside a container (shulker or container item holding nested containers).
 pub fn is_nested_forbidden(stack: &ItemStack, host: &dyn Host, prevent_nesting: bool) -> bool {
     if !prevent_nesting {
         return false;
@@ -91,7 +88,6 @@ pub fn is_nested_forbidden(stack: &ItemStack, host: &dyn Host, prevent_nesting: 
     if is_shulker_box_id(&item_id) {
         return true;
     }
-    // Any container block item that carries nested items, block_entity_data.Items, loot, or nested bundles
     if let Some(comps) = stack.components() {
         let nbt = comps.as_nbt();
         if nbt.contains_key(&CONTAINER_LOOT_COMPONENT_ID.into()) {

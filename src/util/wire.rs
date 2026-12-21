@@ -1,6 +1,5 @@
 use std::fmt;
 
-/// Big-endian Minecraft `FriendlyByteBuf` wire reader.
 pub struct WireReader<'a> {
     buf: &'a [u8],
     pos: usize,
@@ -144,7 +143,6 @@ impl<'a> WireReader<'a> {
     }
 }
 
-/// Big-endian Minecraft `FriendlyByteBuf` wire writer.
 #[derive(Default, Clone)]
 pub struct WireWriter {
     buf: Vec<u8>,

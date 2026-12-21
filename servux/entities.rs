@@ -69,7 +69,6 @@ impl EntitiesProvider {
         match pkt_type {
             C2S_METADATA_REQUEST => {
                 let _ = decode_vanilla_net_nbt(&mut reader)?;
-                // Do not reset failure counts on repeated metadata handshakes.
                 self.registered
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -186,8 +185,6 @@ pub fn send_block_entity_nbt(
     if nbt_bytes.len().saturating_add(16) > MAX_TOTAL_PER_PACKET_S2C {
         return Ok(());
     }
-    // Upstream Servux always sends SIMPLE block entity responses directly (Tweakeroo 26.3
-    // ServuxTweaksHandler does not decode S2C_NBT_RESPONSE_DATA type 11 for block responses).
     let mut w = WireWriter::with_capacity(nbt_bytes.len() + 16);
     w.write_varint(simple_type);
     w.write_block_pos(pos);

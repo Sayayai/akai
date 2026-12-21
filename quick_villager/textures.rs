@@ -4,8 +4,6 @@ use mod_api::{Compound, Tag};
 
 use crate::util::crypto::{base64_encode, java_uuid_from_bytes, uuid_to_int_array};
 
-/// Verified Mojang `textures.minecraft.net` skin hashes for default QuickVillager heads.
-/// Pure server-side `minecraft:profile` components render these directly on vanilla and Horizon clients.
 pub const DEFAULT_VILLAGER_TEXTURE: &str =
     "126ec1ca185b47aad39f931db8b0a8500ded86a127a204886ed4b3783ad1775c";
 pub const DEFAULT_ZOMBIE_VILLAGER_TEXTURE: &str =
@@ -39,9 +37,6 @@ fn builtin_texture_for(entity_type: &str) -> Option<&'static str> {
     }
 }
 
-/// Clean-room Mojang ResolvableProfile (`minecraft:profile`) builder backed by
-/// server-configured texture hashes/URLs (with built-in Mojang defaults for villager,
-/// zombie_villager, and wandering_trader).
 pub fn resolve_profile_component(
     entity_type: &str,
     profession: Option<&str>,
@@ -115,7 +110,6 @@ pub fn encode_skin_property(spec: &str) -> Option<String> {
         });
         return Some(base64_encode(json.to_string().as_bytes()));
     }
-    // Pre-encoded Base64 property value supplied directly in admin config.
     Some(trimmed.to_string())
 }
 
