@@ -1,13 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Package a self-contained, ready-to-run Horizon 26.3 + Akai native server tarball.
-# Usage:
-#   ./scripts/package-release-server.sh <version-tag> <arch: amd64|arm64> <horizon-server-dir> <server-sdk-dir> <out-tar-gz> [out-so-xz]
-#
-# The resulting archive contains NO Mojang/Minecraft jars or game assets.
-# Server admins simply import their prepared 26.3 resources and run ./start.sh.
-
 if [[ $# -lt 5 ]]; then
   echo "Usage: $0 <version-tag> <amd64|arm64> <horizon-server-dir> <server-sdk-dir> <out-tar-gz> [out-so-xz]" >&2
   exit 2
@@ -29,7 +22,6 @@ BUNDLE_DIR="${WORK_DIR}/${BUNDLE_NAME}"
 STAGE_DIR="${STAGE_DIR:-${WORK_DIR}/stage}"
 mkdir -p "${BUNDLE_DIR}" "${STAGE_DIR}"
 
-# 1. Build Akai native server engine (horizon-engine + libakai.so + native-mods.json + runtime *.so + horizon-native-mods/akai)
 python3 - "${REPO_ROOT}" "${SERVER_SDK_DIR}" "${BUNDLE_DIR}" "${STAGE_DIR}" << 'PY'
 import sys
 from pathlib import Path
@@ -45,9 +37,6 @@ engine = akai_live_e2e.build_native_server_engine(
 print(f"[pkg] Built native server engine: {engine}")
 PY
 
-# 2. Add horizon-server supervisor, horizon-prepare, exporter data, and licenses beside horizon-engine.
-# Because horizon-engine sits right beside horizon-server, server.toml works with default `engine.path = ""`
-# (no hardcoded absolute paths; the folder is completely relocatable).
 for f in horizon-server horizon-prepare research-lock.json LICENSE THIRD_PARTY_NOTICES.md BUILD_INFO.txt; do
   if [[ -f "${HORIZON_SRV_DIR}/${f}" ]]; then
     cp -a "${HORIZON_SRV_DIR}/${f}" "${BUNDLE_DIR}/${f}"
@@ -61,7 +50,6 @@ done
 chmod +x "${BUNDLE_DIR}/horizon-server" "${BUNDLE_DIR}/horizon-engine"
 [[ -f "${BUNDLE_DIR}/horizon-prepare" ]] && chmod +x "${BUNDLE_DIR}/horizon-prepare"
 
-# 3. Include a one-click start.sh helper
 cat > "${BUNDLE_DIR}/start.sh" << 'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -88,7 +76,6 @@ exec "${DIR}/horizon-server" --dir "${DIR}" run "$@"
 EOF
 chmod +x "${BUNDLE_DIR}/start.sh"
 
-# 4. 生成中文开服说明
 cat > "${BUNDLE_DIR}/README-SERVER.txt" << 'EOF'
 Akai 原生定制服务端整合包（__TAG__ / linux-__ARCH__）
 ==================================================

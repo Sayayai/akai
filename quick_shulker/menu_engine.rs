@@ -154,8 +154,6 @@ impl MenuManager {
                 .contains_key(&uuid)
     }
 
-    /// Handles a modded client (`quickshulkermore`) clicking/keybinding the already-open source slot.
-    /// Returns `true` if the click was consumed (either closed via `right_click_close` or ignored).
     pub fn handle_source_reclick(
         &self,
         host: &mut dyn ServerHost,
@@ -259,7 +257,6 @@ impl MenuManager {
             return false;
         };
 
-        // Prevent opening a new QuickShulker window when clicking its own locked source slot if right_click_close is handled upstream.
         match target {
             QuickTarget::ShulkerBox { title_key } => {
                 let fallback = crate::util::i18n::get_for_player(uuid, "quick_shulker.title.shulker_box");
@@ -429,13 +426,11 @@ impl MenuManager {
             return;
         };
 
-        // Re-verify source item integrity before processing any click.
         if !verify_source_live(&session, host) {
             host.close_menu(uuid);
             return;
         }
 
-        // Check right-click-close on locked source slot in player inventory portion.
         let total_chest = session.kind.total_chest_slots();
         let usable = session.kind.usable_slots();
         let Some(menu) = host.menu(uuid, event.window) else {
@@ -471,7 +466,6 @@ impl MenuManager {
                 );
                 return;
             }
-            // Source slot is locked; restore session and do nothing.
             self.sessions
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -479,7 +473,6 @@ impl MenuManager {
             return;
         }
 
-        // For Swap mode (hotbar number keys or offhand 40), refuse if hotbar/offhand is the locked source slot!
         if event.mode == 2 {
             let swap_inv_slot = if event.button == 40 {
                 Some(40u32)
@@ -499,7 +492,6 @@ impl MenuManager {
             }
         }
 
-        // Sync live EnderChest items before applying click in case another viewer touched them.
         let mut needs_client_sync = false;
         if matches!(session.kind, SessionKind::EnderChest)
             && let Some(ec_slots) = player.ender_chest(host)
@@ -534,7 +526,6 @@ impl MenuManager {
         let orig_cursor = cursor.clone();
         let old_container_slots = session.container_slots.clone();
 
-        // Execute click state machine (collects drops instead of spawning immediately)
         let _ = usable;
         apply_click_with_drops(
             host,
@@ -549,8 +540,6 @@ impl MenuManager {
             cfg,
         );
 
-        // Commit in strict anti-dupe order:
-        // 1) Persist container changes FIRST; if persistence fails, abort before touching inventory/cursor/drops.
         if container_dirty {
             if !persist_session(&mut session, host) {
                 session.container_slots = old_container_slots;
@@ -560,7 +549,6 @@ impl MenuManager {
             needs_client_sync = true;
         }
 
-        // 2) Apply cursor update via ItemPlace::PlayerCursor; on failure, roll back container!
         if cursor != orig_cursor {
             let cursor_place = ItemPlace::PlayerCursor { menu };
             let cursor_ok = host
@@ -593,7 +581,6 @@ impl MenuManager {
             }
         }
 
-        // 3) Apply player inventory updates
         dirty_inv_slots.sort_unstable();
         dirty_inv_slots.dedup();
         for inv_slot in dirty_inv_slots {
@@ -602,7 +589,6 @@ impl MenuManager {
             }
         }
 
-        // 4) Spawn any deferred world drops only after all storage writes succeeded
         for drop_item in pending_drops {
             let _ = player.drop_stack(host, drop_item, true);
         }
@@ -685,7 +671,6 @@ impl MenuManager {
             return;
         }
 
-        // 12% vanilla anvil degradation chance.
         let roll = {
             let mut rng = self.rng.lock().unwrap_or_else(|e| e.into_inner());
             rng.next_f64()
@@ -727,7 +712,6 @@ impl MenuManager {
                 }
             }
             None => {
-                // Consume 1 damaged anvil when broken.
                 let replacement = if stack.count() > 1 {
                     let mut rem = stack.clone();
                     let _ = rem.set_count(stack.count() - 1);
@@ -810,7 +794,6 @@ impl MenuManager {
         let Some(player) = host.player(event.player) else {
             return Flow::Continue;
         };
-        // Block hotbar/offhand SWAP (mode == 2) targeting the locked source slot.
         if event.mode == 2 {
             let swap_slot = match event.button {
                 0..=8 => Some(event.button as u32),
@@ -957,7 +940,6 @@ fn canonical_slot_eq(a: Option<&ItemStack>, b: Option<&ItemStack>) -> bool {
 }
 
 fn verify_source_live(session: &VirtualSession, host: &mut dyn ServerHost) -> bool {
-    // Enforce same-dimension and <= 8 block interaction radius for world containers/entities.
     match session.source {
         SourcePlace::BlockSlot { level, pos, .. } => {
             let Some(player) = host.player(session.player) else {
@@ -1014,9 +996,6 @@ fn verify_source_live(session: &VirtualSession, host: &mut dyn ServerHost) -> bo
     if live == session.expected_source {
         return true;
     }
-    // Horizon / Minecraft 26.3 can normalize DataComponents on round-trip writeback.
-    // Verify identity + canonical 27-slot contents so valid sessions are never closed prematurely
-    // while still rejecting external tampering or shulker swaps.
     if live.item() != session.expected_source.item()
         || live.count() != session.expected_source.count()
         || live.display_name(host) != session.expected_source.display_name(host)
@@ -1045,8 +1024,6 @@ fn persist_session(session: &mut VirtualSession, host: &mut dyn ServerHost) -> b
             if !write_source_stack(&session.source, host, Some(next.clone())) {
                 return false;
             }
-            // Re-read the post-roundtrip stack stored by Minecraft so `expected_source` matches
-            // any server-side DataComponent normalization on subsequent clicks.
             session.expected_source = read_source_stack(&session.source, host).unwrap_or(next);
             true
         }
@@ -1174,7 +1151,6 @@ fn apply_click_with_drops(
     let usable = session.kind.usable_slots();
     let enforce_nesting = matches!(session.kind, SessionKind::ShulkerBox) && cfg.prevent_nesting;
 
-    // Handle quick-craft drag state cleanly (ClickType.QUICK_CRAFT == 5)
     if event.mode == 5 {
         let drag_op = (event.button & 3) as u8;
         let drag_type = ((event.button >> 2) & 3) as u8;
@@ -1232,7 +1208,6 @@ fn apply_click_with_drops(
     session.drag_mode = None;
     session.drag_slots.clear();
 
-    // Outside click (-999): drop from cursor (deferred until commit succeeds)
     if event.slot == -999 {
         if event.mode == 0 && let Some(cur) = cursor.clone() {
             if event.button == 0 {
@@ -1295,7 +1270,6 @@ fn apply_click_with_drops(
     };
 
     match event.mode {
-        // ClickType.PICKUP
         0 => {
             let slot_stack = read_target(target, session, inv_map);
             let is_container = matches!(target, SlotTarget::Container(_));
@@ -1453,7 +1427,6 @@ fn apply_click_with_drops(
                 }
             }
         }
-        // ClickType.QUICK_MOVE (Shift-click)
         1 => {
             let Some(mut moving) = read_target(target, session, inv_map) else {
                 return;
@@ -1462,10 +1435,8 @@ fn apply_click_with_drops(
             let mut remaining = orig_count;
             match target {
                 SlotTarget::Container(_) => {
-                    // Move into player inv: hotbar reverse (8..=0) then main inv reverse (35..=9)
                     let mut order: Vec<u32> = (0..=8).rev().chain((9..=35).rev()).collect();
                     order.retain(|s| !session.source.matches_player_inv(session.player, *s));
-                    // Pass 1: merge stacks
                     for inv_s in &order {
                         if remaining == 0 {
                             break;
@@ -1485,7 +1456,6 @@ fn apply_click_with_drops(
                             }
                         }
                     }
-                    // Pass 2: empty slots
                     if remaining > 0 {
                         for inv_s in &order {
                             if remaining == 0 {
@@ -1521,7 +1491,6 @@ fn apply_click_with_drops(
                     if is_nested_forbidden(&moving, host, enforce_nesting) {
                         return;
                     }
-                    // Pass 1: merge into existing stacks 0..usable
                     for c in 0..usable {
                         if remaining == 0 {
                             break;
@@ -1541,7 +1510,6 @@ fn apply_click_with_drops(
                             }
                         }
                     }
-                    // Pass 2: empty slots 0..usable
                     if remaining > 0 {
                         for c in 0..usable {
                             if remaining == 0 {
@@ -1575,7 +1543,6 @@ fn apply_click_with_drops(
                 }
             }
         }
-        // ClickType.SWAP (hotbar 0..=8 or offhand 40)
         2 => {
             let swap_inv = if event.button == 40 {
                 40u32
@@ -1599,7 +1566,6 @@ fn apply_click_with_drops(
             inv_map.insert(swap_inv, a);
             dirty_inv_slots.push(swap_inv);
         }
-        // ClickType.CLONE (creative middle click)
         3 => {
             if player.is_creative(host).unwrap_or(false)
                 && cursor.is_none()
@@ -1610,7 +1576,6 @@ fn apply_click_with_drops(
                 *cursor = Some(s);
             }
         }
-        // ClickType.THROW (Q / Ctrl+Q)
         4 => {
             if cursor.is_some() {
                 return;
@@ -1640,7 +1605,6 @@ fn apply_click_with_drops(
                 pending_drops.push(one);
             }
         }
-        // ClickType.PICKUP_ALL (double click)
         6 => {
             if event.button != 0 {
                 return;
@@ -1652,7 +1616,6 @@ fn apply_click_with_drops(
             if cur.count() >= max {
                 return;
             }
-            // Vanilla two-pass rule: collect partial stacks first, then full stacks.
             for full_pass in [false, true] {
                 for c in 0..usable {
                     if cur.count() >= max {
@@ -1870,24 +1833,20 @@ mod tests {
         let mut dirty_inv = Vec::new();
         let mut dirty_c = false;
 
-        // Pick up 20 stone from slot 0
         apply_click(&mut host, player, &mut session, &mut inv, &mut cursor, &mut dirty_inv, &mut dirty_c, &click_ev(uuid, 0, 0, 0), &cfg);
         assert!(dirty_c);
         assert!(session.container_slots[0].is_none());
         assert_eq!(cursor.as_ref().unwrap().count(), 20);
 
-        // Place onto slot 2
         apply_click(&mut host, player, &mut session, &mut inv, &mut cursor, &mut dirty_inv, &mut dirty_c, &click_ev(uuid, 2, 0, 0), &cfg);
         assert!(cursor.is_none());
         assert_eq!(session.container_slots[2].as_ref().unwrap().count(), 20);
 
-        // Merge 10 more stone into slot 2 -> 30
         cursor = Some(item(&host, "minecraft:stone", 10));
         apply_click(&mut host, player, &mut session, &mut inv, &mut cursor, &mut dirty_inv, &mut dirty_c, &click_ev(uuid, 2, 0, 0), &cfg);
         assert!(cursor.is_none());
         assert_eq!(session.container_slots[2].as_ref().unwrap().count(), 30);
 
-        // Swap apple in cursor with 5 diamonds in slot 1
         cursor = Some(item(&host, "minecraft:apple", 3));
         apply_click(&mut host, player, &mut session, &mut inv, &mut cursor, &mut dirty_inv, &mut dirty_c, &click_ev(uuid, 1, 0, 0), &cfg);
         assert_eq!(session.container_slots[1].as_ref().unwrap().item().id(&host), "minecraft:apple");
@@ -1909,12 +1868,10 @@ mod tests {
         let mut dirty_inv = Vec::new();
         let mut dirty_c = false;
 
-        // Right click empty cursor on 11 stone -> cursor gets ceil(11/2)=6, slot keeps 5
         apply_click(&mut host, player, &mut session, &mut inv, &mut cursor, &mut dirty_inv, &mut dirty_c, &click_ev(uuid, 0, 1, 0), &cfg);
         assert_eq!(cursor.as_ref().unwrap().count(), 6);
         assert_eq!(session.container_slots[0].as_ref().unwrap().count(), 5);
 
-        // Right click slot 1 -> places 1, cursor becomes 5
         apply_click(&mut host, player, &mut session, &mut inv, &mut cursor, &mut dirty_inv, &mut dirty_c, &click_ev(uuid, 1, 1, 0), &cfg);
         assert_eq!(session.container_slots[1].as_ref().unwrap().count(), 1);
         assert_eq!(cursor.as_ref().unwrap().count(), 5);
@@ -1930,26 +1887,23 @@ mod tests {
         session.container_slots[0] = Some(item(&host, "minecraft:diamond", 12));
 
         let mut inv = HashMap::new();
-        inv.insert(0, Some(item(&host, "minecraft:shulker_box", 1))); // locked source slot
+        inv.insert(0, Some(item(&host, "minecraft:shulker_box", 1)));
         inv.insert(9, Some(item(&host, "minecraft:stone", 16)));
-        inv.insert(10, Some(item(&host, "minecraft:red_shulker_box", 1))); // nested shulker
+        inv.insert(10, Some(item(&host, "minecraft:red_shulker_box", 1)));
 
         let mut cursor = None;
         let mut dirty_inv = Vec::new();
         let mut dirty_c = false;
 
-        // Shift-click stone from player inv slot 9 (menu slot 27) into shulker
         apply_click(&mut host, player, &mut session, &mut inv, &mut cursor, &mut dirty_inv, &mut dirty_c, &click_ev(uuid, 27, 0, 1), &cfg);
         assert!(inv.get(&9).unwrap().is_none());
         assert_eq!(session.container_slots[1].as_ref().unwrap().item().id(&host), "minecraft:stone");
         assert_eq!(session.container_slots[1].as_ref().unwrap().count(), 16);
 
-        // Shift-click nested red_shulker_box from player inv slot 10 (menu slot 28) -> MUST be blocked
         apply_click(&mut host, player, &mut session, &mut inv, &mut cursor, &mut dirty_inv, &mut dirty_c, &click_ev(uuid, 28, 0, 1), &cfg);
         assert!(inv.get(&10).unwrap().is_some());
         assert!(session.container_slots[2].is_none());
 
-        // Shift-click diamond from container slot 0 -> moves into player inventory (not overwriting locked slot 0)
         apply_click(&mut host, player, &mut session, &mut inv, &mut cursor, &mut dirty_inv, &mut dirty_c, &click_ev(uuid, 0, 0, 1), &cfg);
         assert!(session.container_slots[0].is_none());
         assert_eq!(inv.get(&0).unwrap().as_ref().unwrap().item().id(&host), "minecraft:shulker_box");
@@ -1968,7 +1922,7 @@ mod tests {
         let uuid = 0xAA04u128;
         let player = fake_player(&mut host, uuid);
         let cfg = QuickShulkerConfig::default();
-        let mut session = make_session(&host, uuid, 0); // hotbar slot 0 is locked source
+        let mut session = make_session(&host, uuid, 0);
         session.container_slots[0] = Some(item(&host, "minecraft:diamond", 4));
 
         let mut inv = HashMap::new();
@@ -1980,16 +1934,13 @@ mod tests {
         let mut dirty_inv = Vec::new();
         let mut dirty_c = false;
 
-        // Number key 0 (button=0) targeting locked source slot -> blocked
         apply_click(&mut host, player, &mut session, &mut inv, &mut cursor, &mut dirty_inv, &mut dirty_c, &click_ev(uuid, 0, 0, 2), &cfg);
         assert_eq!(session.container_slots[0].as_ref().unwrap().item().id(&host), "minecraft:diamond");
         assert_eq!(inv.get(&0).unwrap().as_ref().unwrap().item().id(&host), "minecraft:shulker_box");
 
-        // Number key 2 (button=2, red_shulker_box) into container slot 0 -> blocked by anti-nesting
         apply_click(&mut host, player, &mut session, &mut inv, &mut cursor, &mut dirty_inv, &mut dirty_c, &click_ev(uuid, 0, 2, 2), &cfg);
         assert_eq!(session.container_slots[0].as_ref().unwrap().item().id(&host), "minecraft:diamond");
 
-        // Number key 1 (button=1, stone) into container slot 0 -> succeeds and swaps!
         apply_click(&mut host, player, &mut session, &mut inv, &mut cursor, &mut dirty_inv, &mut dirty_c, &click_ev(uuid, 0, 1, 2), &cfg);
         assert_eq!(session.container_slots[0].as_ref().unwrap().item().id(&host), "minecraft:stone");
         assert_eq!(inv.get(&1).unwrap().as_ref().unwrap().item().id(&host), "minecraft:diamond");
@@ -2008,20 +1959,17 @@ mod tests {
         let mut dirty_inv = Vec::new();
         let mut dirty_c = false;
 
-        // Left-drag (drag_type=0): start(button=0), add slots 0,1,2 (button=1), end(button=2)
         apply_click(&mut host, player, &mut session, &mut inv, &mut cursor, &mut dirty_inv, &mut dirty_c, &click_ev(uuid, -999, 0, 5), &cfg);
         for s in 0..3 {
             apply_click(&mut host, player, &mut session, &mut inv, &mut cursor, &mut dirty_inv, &mut dirty_c, &click_ev(uuid, s, 1, 5), &cfg);
         }
         apply_click(&mut host, player, &mut session, &mut inv, &mut cursor, &mut dirty_inv, &mut dirty_c, &click_ev(uuid, -999, 2, 5), &cfg);
 
-        // 10 / 3 = 3 per slot, 1 remainder on cursor
         assert_eq!(session.container_slots[0].as_ref().unwrap().count(), 3);
         assert_eq!(session.container_slots[1].as_ref().unwrap().count(), 3);
         assert_eq!(session.container_slots[2].as_ref().unwrap().count(), 3);
         assert_eq!(cursor.as_ref().unwrap().count(), 1);
 
-        // Right-drag (drag_type=1 => buttons 4, 5, 6) with 5 diamonds across slots 3, 4 -> 1 each, 3 left
         cursor = Some(item(&host, "minecraft:diamond", 5));
         apply_click(&mut host, player, &mut session, &mut inv, &mut cursor, &mut dirty_inv, &mut dirty_c, &click_ev(uuid, -999, 4, 5), &cfg);
         apply_click(&mut host, player, &mut session, &mut inv, &mut cursor, &mut dirty_inv, &mut dirty_c, &click_ev(uuid, 3, 5, 5), &cfg);
@@ -2032,7 +1980,6 @@ mod tests {
         assert_eq!(session.container_slots[4].as_ref().unwrap().count(), 1);
         assert_eq!(cursor.as_ref().unwrap().count(), 3);
 
-        // Exact-depletion left-drag: 9 apples across slots 5,6,7 -> 3 each, cursor MUST be None (no dup!)
         cursor = Some(item(&host, "minecraft:apple", 9));
         apply_click(&mut host, player, &mut session, &mut inv, &mut cursor, &mut dirty_inv, &mut dirty_c, &click_ev(uuid, -999, 0, 5), &cfg);
         for s in 5..8 {
@@ -2061,7 +2008,6 @@ mod tests {
         let mut dirty_inv = Vec::new();
         let mut dirty_c = false;
 
-        // Mode 6 = PICKUP_ALL (double click)
         apply_click(&mut host, player, &mut session, &mut inv, &mut cursor, &mut dirty_inv, &mut dirty_c, &click_ev(uuid, 0, 0, 6), &cfg);
         assert_eq!(cursor.as_ref().unwrap().count(), 64);
         let remaining: u32 = session.container_slots.iter().flatten().map(ItemStack::count).sum::<u32>()

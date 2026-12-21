@@ -44,7 +44,6 @@ fn from_json<T: DeserializeOwned>(raw: &str, label: &str) -> Result<T, String> {
     serde_json::from_str(raw).map_err(|e| format!("deserialize {label}: {e}"))
 }
 
-/// Persisted state of a Quantum Storage block (`ne_quantum_storage`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuantumStorageRecord {
     pub coord: BlockCoord,
@@ -57,7 +56,6 @@ pub struct QuantumStorageRecord {
     pub updated_at: i64,
 }
 
-/// Persisted state of a Networks Drawer unit (`ne_drawers`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DrawerRecord {
     pub drawer_id: String,
@@ -71,7 +69,6 @@ pub struct DrawerRecord {
     pub updated_at: i64,
 }
 
-/// Persisted state of a CellNet storage cell (`ne_cells`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CellRecord {
     pub cell_uuid: String,
@@ -84,7 +81,6 @@ pub struct CellRecord {
     pub updated_at: i64,
 }
 
-/// Persisted state of a CellDrive or EnderDrive block (`ne_drives`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DriveRecord {
     pub coord: BlockCoord,
@@ -96,7 +92,6 @@ pub struct DriveRecord {
     pub updated_at: i64,
 }
 
-/// Persisted state of a shared EnderDrive channel (`ne_ender_channels`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnderChannelRecord {
     pub channel_id: String,
@@ -107,7 +102,6 @@ pub struct EnderChannelRecord {
     pub updated_at: i64,
 }
 
-/// Persisted state of a crafting blueprint (`ne_blueprints`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlueprintRecord {
     pub blueprint_id: String,
@@ -117,7 +111,6 @@ pub struct BlueprintRecord {
     pub updated_at: i64,
 }
 
-/// Entry from the write-ahead audit/journal log (`ne_journal`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JournalRecord {
     pub id: i64,
@@ -127,7 +120,6 @@ pub struct JournalRecord {
     pub created_at: i64,
 }
 
-/// Row counts and schema metadata across all NetworksExpansion tables.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DatabaseStats {
     pub schema_version: i32,
@@ -143,13 +135,11 @@ pub struct DatabaseStats {
     pub journal_entries: i64,
 }
 
-/// Thread-safe SQLite persistence layer for NetworksExpansion machines, storage, links, and journal.
 pub struct NetworksDatabase {
     conn: Mutex<Connection>,
 }
 
 impl NetworksDatabase {
-    /// Opens (or creates) a SQLite database at `path` with WAL mode enabled.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
         let path = path.as_ref();
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -161,7 +151,6 @@ impl NetworksDatabase {
         Self::configure_and_init(conn, true)
     }
 
-    /// Opens an ephemeral in-memory SQLite database (ideal for unit tests).
     pub fn open_in_memory() -> Result<Self, String> {
         let conn = Connection::open_in_memory()
             .map_err(|e| format!("failed to open in-memory sqlite: {e}"))?;
@@ -357,7 +346,6 @@ impl NetworksDatabase {
             .map_err(|e| format!("pragma user_version: {e}"))
     }
 
-    /// Runs a closure inside an atomic SQLite transaction.
     pub fn with_transaction<F, T>(&self, f: F) -> Result<T, String>
     where
         F: FnOnce(&Transaction<'_>) -> Result<T, String>,
@@ -370,10 +358,6 @@ impl NetworksDatabase {
         tx.commit().map_err(|e| format!("commit transaction: {e}"))?;
         Ok(result)
     }
-
-    // -------------------------------------------------------------------------
-    // 1. ne_blocks
-    // -------------------------------------------------------------------------
 
     pub fn upsert_block(&self, data: &NetworkMachineData) -> Result<(), String> {
         let node_type = enum_to_str(&data.node_type)?;
@@ -567,10 +551,6 @@ impl NetworksDatabase {
         })
     }
 
-    // -------------------------------------------------------------------------
-    // 2. ne_quantum_storage
-    // -------------------------------------------------------------------------
-
     pub fn upsert_quantum(&self, record: &QuantumStorageRecord) -> Result<(), String> {
         let item_key_json = record
             .item_key
@@ -693,15 +673,10 @@ impl NetworksDatabase {
         })
     }
 
-    // -------------------------------------------------------------------------
-    // 3. ne_drawers
-    // -------------------------------------------------------------------------
-
     pub fn upsert_drawer(&self, record: &DrawerRecord) -> Result<(), String> {
         let slots_json = to_json(&record.slots, "slots")?;
         let updated_at = effective_timestamp(record.updated_at);
         self.with_transaction(|tx| {
-            // Clear any stale drawer previously occupying the same coordinate with a different ID.
             tx.execute(
                 "DELETE FROM ne_drawers
                  WHERE dim = ?1 AND x = ?2 AND y = ?3 AND z = ?4 AND drawer_id != ?5",
@@ -860,10 +835,6 @@ impl NetworksDatabase {
         })
     }
 
-    // -------------------------------------------------------------------------
-    // 4. ne_cells
-    // -------------------------------------------------------------------------
-
     pub fn upsert_cell(&self, record: &CellRecord) -> Result<(), String> {
         let items_json = to_json(&record.items, "items")?;
         let updated_at = effective_timestamp(record.updated_at);
@@ -971,10 +942,6 @@ impl NetworksDatabase {
             updated_at: raw.updated_at,
         })
     }
-
-    // -------------------------------------------------------------------------
-    // 5. ne_drives
-    // -------------------------------------------------------------------------
 
     pub fn upsert_drive(&self, record: &DriveRecord) -> Result<(), String> {
         let cell_uuids_json = to_json(&record.cell_uuids, "cell_uuids")?;
@@ -1088,10 +1055,6 @@ impl NetworksDatabase {
         })
     }
 
-    // -------------------------------------------------------------------------
-    // 6. ne_ender_channels
-    // -------------------------------------------------------------------------
-
     pub fn upsert_ender_channel(&self, record: &EnderChannelRecord) -> Result<(), String> {
         let cell_uuids_json = to_json(&record.cell_uuids, "cell_uuids")?;
         let whitelist_json = to_json(&record.whitelist, "whitelist")?;
@@ -1191,10 +1154,6 @@ impl NetworksDatabase {
         })
     }
 
-    // -------------------------------------------------------------------------
-    // 7. ne_wireless_links
-    // -------------------------------------------------------------------------
-
     pub fn set_wireless_link(&self, tx: &BlockCoord, rx: &BlockCoord) -> Result<(), String> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
@@ -1262,10 +1221,6 @@ impl NetworksDatabase {
         }
         Ok(out)
     }
-
-    // -------------------------------------------------------------------------
-    // 8. ne_chain_bindings
-    // -------------------------------------------------------------------------
 
     pub fn set_chain_bindings(&self, src: &BlockCoord, targets: &[BlockCoord]) -> Result<(), String> {
         let targets_json = to_json(&targets, "targets")?;
@@ -1335,10 +1290,6 @@ impl NetworksDatabase {
         }
         Ok(out)
     }
-
-    // -------------------------------------------------------------------------
-    // 9. ne_blueprints
-    // -------------------------------------------------------------------------
 
     pub fn upsert_blueprint(&self, record: &BlueprintRecord) -> Result<(), String> {
         let craft_type = enum_to_str(&record.craft_type)?;
@@ -1445,10 +1396,6 @@ impl NetworksDatabase {
         })
     }
 
-    // -------------------------------------------------------------------------
-    // 10. ne_journal, WAL checkpoint, backup & stats
-    // -------------------------------------------------------------------------
-
     pub fn append_journal(
         &self,
         op: &str,
@@ -1505,15 +1452,12 @@ impl NetworksDatabase {
         Ok(out)
     }
 
-    /// Runs a `PRAGMA wal_checkpoint(TRUNCATE)` on the database connection.
     pub fn checkpoint_wal(&self) -> Result<(), String> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
             .map_err(|e| format!("checkpoint_wal: {e}"))
     }
 
-    /// Prunes journal entries older than `retention_secs` and checkpoints the WAL.
-    /// Returns the number of pruned journal entries.
     pub fn checkpoint_and_prune(&self, retention_secs: i64) -> Result<usize, String> {
         let cutoff = now_epoch_secs().saturating_sub(retention_secs.max(0));
         let pruned = self.with_transaction(|tx| {
@@ -1527,8 +1471,6 @@ impl NetworksDatabase {
         Ok(pruned)
     }
 
-    /// Atomically writes a consistent standalone SQLite snapshot to `dest_path` via `VACUUM INTO`
-    /// into a sibling temp file followed by atomic rename.
     pub fn backup_to(&self, dest_path: impl AsRef<Path>) -> Result<(), String> {
         let dest = dest_path.as_ref();
         if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -1561,8 +1503,6 @@ impl NetworksDatabase {
         Ok(())
     }
 
-    /// Executes a batched, single-transaction runtime flush using cached prepared statements.
-    /// Dramatically faster (10x-40x) and atomic compared to per-row autocommit upserts.
     pub fn flush_runtime_batch(
         &self,
         graph: &super::topology::NetworkGraph,
@@ -1575,7 +1515,6 @@ impl NetworksDatabase {
             .map_err(|e| format!("flush_runtime_batch begin tx: {e}"))?;
         let mut written = 0usize;
 
-        // 1. ne_blocks
         {
             let mut stmt = tx
                 .prepare_cached(
@@ -1684,7 +1623,6 @@ impl NetworksDatabase {
             }
         }
 
-        // 2. ne_wireless_links
         if !graph.wireless_links.is_empty() {
             let mut stmt = tx
                 .prepare_cached(
@@ -1706,7 +1644,6 @@ impl NetworksDatabase {
             }
         }
 
-        // 3. ne_quantum_storage
         if !storage.quantum_storages.is_empty() {
             let mut stmt = tx
                 .prepare_cached(
@@ -1737,7 +1674,6 @@ impl NetworksDatabase {
             }
         }
 
-        // 4. ne_drawers
         if !storage.drawers.is_empty() {
             let mut stmt = tx
                 .prepare_cached(
@@ -1768,7 +1704,6 @@ impl NetworksDatabase {
             }
         }
 
-        // 5. ne_cells
         if !storage.cells.is_empty() {
             let mut stmt = tx
                 .prepare_cached(
@@ -1818,7 +1753,6 @@ impl NetworksDatabase {
             }
         }
 
-        // 6 & 7. ne_drives (cell_drives + ender_drives)
         if !storage.cell_drives.is_empty() || !storage.ender_drives.is_empty() {
             let mut stmt = tx
                 .prepare_cached(
@@ -1866,7 +1800,6 @@ impl NetworksDatabase {
             }
         }
 
-        // 8. ne_ender_channels
         if !storage.ender_channels.is_empty() {
             let mut stmt = tx
                 .prepare_cached(
@@ -1896,9 +1829,6 @@ impl NetworksDatabase {
         Ok(written)
     }
 
-
-    /// Incrementally flushes ONLY dirty/deleted machines, quantums, drawers, and cells in a
-    /// single SQLite transaction (orders of magnitude faster than full-world flush on mega-bases).
     pub fn flush_dirty_batch(
         &self,
         graph: &super::topology::NetworkGraph,
@@ -2180,7 +2110,6 @@ impl NetworksDatabase {
         Ok(written)
     }
 
-    /// Returns row counts for all tables and the active schema version.
     pub fn stats(&self) -> Result<DatabaseStats, String> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let schema_version: i32 = conn
@@ -2377,7 +2306,6 @@ mod tests {
         assert_eq!(loaded.work_mode, WorkMode::Priority);
         assert_eq!(loaded.extra, machine.extra);
 
-        // Update in place
         machine.power_stored = 7500;
         machine.facing = Facing::Up;
         db.upsert_block(&machine).unwrap();
@@ -2445,7 +2373,6 @@ mod tests {
         assert_eq!(db.get_drawer_at(&coord).unwrap().as_ref(), Some(&drawer));
         assert_eq!(db.get_drawer("drawer-uuid-0001").unwrap().as_ref(), Some(&drawer));
 
-        // Move drawer to a new coordinate
         let new_coord = BlockCoord::new("minecraft:the_nether", -6, 40, 88);
         drawer.coord = new_coord.clone();
         drawer.locked = true;
@@ -2625,17 +2552,14 @@ mod tests {
         assert_eq!(stats_before.blocks, 1);
         assert_eq!(stats_before.journal_entries, 2);
 
-        // Prune entries older than 600s and checkpoint WAL
         let pruned = db.checkpoint_and_prune(600).unwrap();
         assert_eq!(pruned, 1);
         let remaining = db.list_recent_journal(10).unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].id, recent_id);
 
-        // Explicit WAL checkpoint
         db.checkpoint_wal().unwrap();
 
-        // Backup to a separate file and verify snapshot contents
         db.backup_to(&backup_path).expect("backup_to");
         assert!(backup_path.exists());
 

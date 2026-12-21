@@ -7,7 +7,6 @@ use super::bundling::resolve_click_source;
 use super::menu_engine::{MenuManager, SourcePlace, read_source_stack};
 use super::registry::is_shulker_box_id;
 
-/// `quickshulkermore` (26.3 Fabric/NeoForge) custom payload channel IDs.
 pub const CHANNEL_OPEN_SHULKER: &str = "quickshulker:open_shulker_packet";
 pub const CHANNEL_OPEN_CONTAINER_SHULKER: &str = "quickshulker:open_container_shulker_packet";
 pub const CHANNEL_CONTAINER_POLICY: &str = "quickshulker:container_policy";
@@ -22,7 +21,6 @@ pub const ALL_QUICKSHULKER_CHANNELS: &[&str] = &[
     CHANNEL_OPEN_INV,
 ];
 
-/// Decodes `quickshulker:open_shulker_packet` (`i32` big-endian slot index).
 pub fn decode_open_shulker(payload: &[u8]) -> Result<i32, String> {
     if payload.len() != 4 {
         return Err(format!(
@@ -35,7 +33,6 @@ pub fn decode_open_shulker(payload: &[u8]) -> Result<i32, String> {
     ]))
 }
 
-/// Decodes `quickshulker:open_container_shulker_packet` (`i32` big-endian syncId, `i32` big-endian slotId).
 pub fn decode_open_container_shulker(payload: &[u8]) -> Result<(i32, i32), String> {
     if payload.len() != 8 {
         return Err(format!(
@@ -48,12 +45,10 @@ pub fn decode_open_container_shulker(payload: &[u8]) -> Result<(i32, i32), Strin
     Ok((sync_id, slot_id))
 }
 
-/// Encodes `quickshulker:container_policy` (`bool enabled`, `bool creativeOnly`).
 pub fn encode_container_policy(enabled: bool, creative_only: bool) -> Vec<u8> {
     vec![u8::from(enabled), u8::from(creative_only)]
 }
 
-/// Encodes `quickshulker:container_policy_v3` (`bool enabled`, `bool creativeOnly`, `i32 mask`, `i32 creativeMask`).
 pub fn encode_container_policy_v3(
     enabled: bool,
     creative_only: bool,
@@ -68,9 +63,6 @@ pub fn encode_container_policy_v3(
     out
 }
 
-/// Sends `quickshulker:container_policy` and `quickshulker:container_policy_v3` on login so
-/// `quickshulkermore` clients recognize server support while keeping unsupported extra portable
-/// containers (chests/barrels/furnaces) cleanly disabled (`mask = 0`).
 pub fn send_login_policies(
     host: &mut dyn ServerHost,
     player: PlayerRef,
@@ -91,7 +83,6 @@ pub fn send_login_policies(
     );
 }
 
-/// Dispatches an incoming `quickshulker:*` C2S payload from a modded client.
 pub fn handle_c2s_payload(
     channel: &str,
     payload: &[u8],
@@ -138,7 +129,6 @@ fn handle_open_shulker(
     menus: &MenuManager,
 ) {
     let uuid = player.uuid();
-    // Negative slot means "currently selected hotbar slot" (keybind while holding).
     if slot < 0 {
         if !cfg.right_click_in_hand {
             return;
@@ -166,8 +156,6 @@ fn handle_open_shulker(
         return;
     }
 
-    // First try resolving `slot` as a screen slot in the active container menu (default for
-    // `quickshulkermore` `ClientUtil.getSlotId`, e.g. 9..45 in InventoryMenu).
     let active_window = player
         .container_menu(host)
         .and_then(|m| m.container_id(host))

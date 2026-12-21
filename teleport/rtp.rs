@@ -227,7 +227,6 @@ impl RtpManager {
                 .collect()
         };
 
-        // Release previous pending job for target player if any
         self.release_player(host, target.uuid());
 
         let first = candidates[0];
@@ -405,7 +404,6 @@ pub fn normalize_world_id(raw: &str) -> String {
     }
 }
 
-/// Samples a clamped coordinate `[x, z]` in blocks around `center` inside `world_border` (`[min_x, min_z, max_x, max_z]`).
 pub fn sample_xz(
     cfg: &RtpConfig,
     center: [f64; 2],
@@ -506,7 +504,6 @@ fn evaluate_chunk_for_safe_spot(
         }
 
         if is_nether {
-            // Strictly search below the y=128 bedrock roof in the Nether (`32..=122`).
             for y in (32..=122.min(max_y)).rev() {
                 if is_column_safe(host, level, world, wx, y, wz, cfg) {
                     return Some(SavedPosition {
@@ -588,7 +585,6 @@ fn is_column_safe(
         return false;
     }
 
-    // Two blocks of headroom at feet and head: no fluids, no collisions, no blacklisted blocks.
     for y in [stand_y, stand_y + 1] {
         let p = [wx, y, wz];
         if level.fluid_height(host, p).unwrap_or(1.0) > 0.0 {

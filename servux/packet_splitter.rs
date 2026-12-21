@@ -101,8 +101,6 @@ impl PacketSplitter {
             > MAX_FAILURES
     }
 
-    /// Splits `full_payload` according to Servux `PacketSplitter` framing, wrapping every
-    /// packet with `[VarInt(data_packet_type)]`. Chunk 0 starts with `[VarInt(total_len)]`.
     pub fn encode_split_chunks(
         data_packet_type: i32,
         full_payload: &[u8],
@@ -158,8 +156,6 @@ impl PacketSplitter {
         Ok(())
     }
 
-    /// Feeds one incoming C2S splitter chunk (`VarInt(data_packet_type)` already consumed!).
-    /// Returns `Ok(Some(full_bytes))` when all chunks arrive, `Ok(None)` while waiting for more chunks.
     pub fn receive_chunk(
         &self,
         uuid: u128,
@@ -214,7 +210,6 @@ impl PacketSplitter {
             return Ok(None);
         }
 
-        // Start a new reading session: header starts with VarInt(expected_size)
         let mut reader = WireReader::new(chunk_bytes);
         let expected_i32 = reader.read_varint()?;
         if expected_i32 < 0 || (expected_i32 as usize) > DEFAULT_MAX_RECEIVE_SIZE_C2S {
@@ -299,11 +294,11 @@ mod tests {
     #[test]
     fn failure_tracker_caps_at_max_failures() {
         let splitter = PacketSplitter::new();
-        assert!(splitter.record_failure(1, "servux:hud_metadata")); // 1
+        assert!(splitter.record_failure(1, "servux:hud_metadata"));
         assert!(!splitter.is_blocked(1, "servux:hud_metadata"));
-        assert!(splitter.record_failure(1, "servux:hud_metadata")); // 2
+        assert!(splitter.record_failure(1, "servux:hud_metadata"));
         assert!(!splitter.is_blocked(1, "servux:hud_metadata"));
-        assert!(!splitter.record_failure(1, "servux:hud_metadata")); // 3 (> MAX_FAILURES=2)
+        assert!(!splitter.record_failure(1, "servux:hud_metadata"));
         assert!(splitter.is_blocked(1, "servux:hud_metadata"));
         splitter.clear_player(1);
         assert!(!splitter.is_blocked(1, "servux:hud_metadata"));

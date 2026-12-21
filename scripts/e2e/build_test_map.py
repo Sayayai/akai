@@ -1,23 +1,4 @@
 #!/usr/bin/env python3
-"""
-Akai Local E2E Void Test Map & Real .litematic Schematic Generator.
-
-Designs a clean, deterministic void-world test island ("Akai Test Island") for
-real Fabric 26.3 + Masa (MaLiLib / MiniHUD / Litematica / Syncmatica) +
-minecraft-mod-mcp end-to-end testing:
-
-  - World preset: minecraft:flat (minecraft:the_void, 1 layer air)
-  - Zone 1 (0, 64, 0):   Spawn & Command Hub (Tab HUD, /akai, /sethome h, /home h, /warp, /back)
-  - Zone 2 (8, 64, 0):   QuickShulker Station (Chest/Barrel/EnderChest pre-filled with Shulker Boxes,
-                         workstations, and excluded blocks to test window==0 & window!=0 right-click)
-  - Zone 3 (-9, 64, 0):  QuickVillager Pens (Master Librarian w/ Mending I book + Farmer + Boat/Minecart)
-  - Zone 4 (-4, 64, 12): Servux & Syncmatica Arena (placement outline + reference pavilion + NBT chest
-                         + genuine Litematica v7 MC 26.3 `.litematic` schematic file)
-
-Usage:
-  python3 scripts/e2e/build_test_map.py --out-dir /tmp/akai-test-map
-  python3 scripts/e2e/build_test_map.py --self-test
-"""
 
 from __future__ import annotations
 
@@ -36,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 MC_VERSION = "26.3"
-MC_DATA_VERSION = 5023  # Verified from 26.3.jar version.json (world_version)
+MC_DATA_VERSION = 5023
 LITEMATIC_VERSION = 7
 LITEMATIC_SUBVERSION = 1
 
@@ -48,10 +29,6 @@ VOID_WORLD_GENERATOR_SETTINGS = json.dumps(
     },
     separators=(",", ":"),
 )
-
-# ---------------------------------------------------------------------------
-# Minimal Big-Endian NBT Writer & Reader (pure Python stdlib)
-# ---------------------------------------------------------------------------
 
 TAG_END = 0
 TAG_BYTE = 1
@@ -67,7 +44,6 @@ TAG_COMPOUND = 10
 TAG_INT_ARRAY = 11
 TAG_LONG_ARRAY = 12
 
-
 class NbtTag:
     __slots__ = ("tag_type", "value", "elem_type")
 
@@ -76,44 +52,34 @@ class NbtTag:
         self.value = value
         self.elem_type = elem_type
 
-
 def nbt_byte(v: int) -> NbtTag:
     return NbtTag(TAG_BYTE, int(v))
-
 
 def nbt_short(v: int) -> NbtTag:
     return NbtTag(TAG_SHORT, int(v))
 
-
 def nbt_int(v: int) -> NbtTag:
     return NbtTag(TAG_INT, int(v))
-
 
 def nbt_long(v: int) -> NbtTag:
     return NbtTag(TAG_LONG, int(v))
 
-
 def nbt_string(v: str) -> NbtTag:
     return NbtTag(TAG_STRING, str(v))
-
 
 def nbt_list(elem_type: int, items: list[NbtTag]) -> NbtTag:
     return NbtTag(TAG_LIST, items, elem_type=elem_type)
 
-
 def nbt_compound(entries: dict[str, NbtTag]) -> NbtTag:
     return NbtTag(TAG_COMPOUND, entries)
 
-
 def nbt_long_array(values: list[int]) -> NbtTag:
     return NbtTag(TAG_LONG_ARRAY, values)
-
 
 def _write_str(buf: io.BytesIO, s: str) -> None:
     raw = s.encode("utf-8")
     buf.write(struct.pack(">H", len(raw)))
     buf.write(raw)
-
 
 def _write_payload(buf: io.BytesIO, tag: NbtTag) -> None:
     t = tag.tag_type
@@ -152,12 +118,10 @@ def _write_payload(buf: io.BytesIO, tag: NbtTag) -> None:
     elif t == TAG_LONG_ARRAY:
         buf.write(struct.pack(">i", len(v)))
         for x in v:
-            # Convert unsigned 64-bit bit-patterns to signed int64 for big-endian NBT
             signed = x - (1 << 64) if x >= (1 << 63) else x
             buf.write(struct.pack(">q", signed))
     else:
         raise ValueError(f"Unsupported NBT tag type: {t}")
-
 
 def encode_nbt_root(root: NbtTag, root_name: str = "") -> bytes:
     assert root.tag_type == TAG_COMPOUND
@@ -167,11 +131,9 @@ def encode_nbt_root(root: NbtTag, root_name: str = "") -> bytes:
     _write_payload(buf, root)
     return buf.getvalue()
 
-
 def _read_str(buf: io.BytesIO) -> str:
     (n,) = struct.unpack(">H", buf.read(2))
     return buf.read(n).decode("utf-8")
-
 
 def _read_payload(buf: io.BytesIO, tag_type: int) -> Any:
     if tag_type == TAG_BYTE:
@@ -211,7 +173,6 @@ def _read_payload(buf: io.BytesIO, tag_type: int) -> Any:
         return list(struct.unpack(f">{n}q", buf.read(8 * n)))
     raise ValueError(f"Unknown NBT tag type: {tag_type}")
 
-
 def decode_nbt_root(raw: bytes) -> tuple[str, dict[str, Any]]:
     buf = io.BytesIO(raw)
     (tag_type,) = struct.unpack(">B", buf.read(1))
@@ -220,18 +181,7 @@ def decode_nbt_root(raw: bytes) -> tuple[str, dict[str, Any]]:
     name = _read_str(buf)
     return name, _read_payload(buf, TAG_COMPOUND)
 
-
-# ---------------------------------------------------------------------------
-# Litematica Bit-Packed BlockStates (LitematicaBitArray) + Syncmatica Hash
-# ---------------------------------------------------------------------------
-
-
 def pack_litematica_bit_array(indices: list[int], palette_len: int) -> list[int]:
-    """
-    Packs block palette indices into Litematica's LitematicaBitArray LongArray.
-    Matches Litematica: bits_per_entry = max(2, ceil(log2(palette_len))),
-    tightly packed across 64-bit longs (entries may straddle 64-bit boundaries).
-    """
     bits = max(2, math.ceil(math.log2(max(2, palette_len))))
     total_bits = len(indices) * bits
     num_longs = (total_bits + 63) // 64
@@ -248,7 +198,6 @@ def pack_litematica_bit_array(indices: list[int], palette_len: int) -> list[int]
         if end_long != start_long:
             longs[end_long] |= v >> (64 - start_offset)
     return longs
-
 
 def unpack_litematica_bit_array(
     longs: list[int], count: int, palette_len: int
@@ -271,35 +220,14 @@ def unpack_litematica_bit_array(
         out.append(val)
     return out
 
-
 def syncmatica_file_hash(data: bytes) -> str:
-    """
-    Computes Syncmatica's canonical double-MD5 UUIDv3 file hash
-    (matches `syncmatica::util::crypto::syncmatica_file_hash` and Java
-    `UUID.nameUUIDFromBytes(DigestUtils.md5Hex(file).getBytes(UTF_8))` or
-    upstream Syncmatica `createChecksum`: md5 -> UUID.nameUUIDFromBytes(md5_bytes)).
-    Note: Akai computes `java_uuid_v3(&md5(data))` (matching upstream Syncmatica).
-    """
     first = hashlib.md5(data).digest()
     second = bytearray(hashlib.md5(first).digest())
-    second[6] = (second[6] & 0x0F) | 0x30  # version 3
-    second[8] = (second[8] & 0x3F) | 0x80  # IETF variant
+    second[6] = (second[6] & 0x0F) | 0x30
+    second[8] = (second[8] & 0x3F) | 0x80
     return str(uuid.UUID(bytes=bytes(second)))
 
-
-# ---------------------------------------------------------------------------
-# Akai Test Pavilion Schematic (5x5x5 real .litematic)
-# ---------------------------------------------------------------------------
-
-
 def build_pavilion_voxels() -> tuple[tuple[int, int, int], list[dict[str, Any]], list[int]]:
-    """
-    Builds a crisp 5x5x5 Akai Test Pavilion:
-      - y=0: polished_deepslate floor with oak_planks center
-      - y=1..3: 4 quartz_pillar corners, glass side windows, chest at (2,1,2)
-      - y=4: polished_deepslate roof frame + sea_lantern center beacon
-    Index order in Litematica: index = (y * sz + z) * sx + x
-    """
     sx, sy, sz = 5, 5, 5
     palette = [
         {"Name": "minecraft:air"},
@@ -316,38 +244,33 @@ def build_pavilion_voxels() -> tuple[tuple[int, int, int], list[dict[str, Any]],
     def set_block(x: int, y: int, z: int, pal_idx: int) -> None:
         indices[(y * sz + z) * sx + x] = pal_idx
 
-    # Floor (y = 0)
     for x in range(sx):
         for z in range(sz):
             is_inner = 1 <= x <= 3 and 1 <= z <= 3
             set_block(x, 0, z, 3 if is_inner else 1)
 
-    # Pillars & Glass Walls (y = 1..3)
     for y in range(1, 4):
         for cx in (0, 4):
             for cz in (0, 4):
                 set_block(cx, y, cz, 2)
         if y == 2:
             for i in (1, 2, 3):
-                set_block(i, y, 4, 5)  # South window
-                set_block(0, y, i, 5)  # West window
-                set_block(4, y, i, 5)  # East window
+                set_block(i, y, 4, 5)
+                set_block(0, y, i, 5)
+                set_block(4, y, i, 5)
 
-    # Center Chest at (2, 1, 2)
     set_block(2, 1, 2, 6)
 
-    # Roof (y = 4)
     for x in range(sx):
         for z in range(sz):
             if x == 2 and z == 2:
-                set_block(x, 4, z, 4)  # Sea lantern center
+                set_block(x, 4, z, 4)
             elif x in (0, 4) or z in (0, 4):
-                set_block(x, 4, z, 1)  # Polished deepslate rim
+                set_block(x, 4, z, 1)
             else:
-                set_block(x, 4, z, 5)  # Glass skylight
+                set_block(x, 4, z, 5)
 
     return (sx, sy, sz), palette, indices
-
 
 def _palette_entry_to_nbt(entry: dict[str, Any]) -> NbtTag:
     comp: dict[str, NbtTag] = {"Name": nbt_string(entry["Name"])}
@@ -356,7 +279,6 @@ def _palette_entry_to_nbt(entry: dict[str, Any]) -> NbtTag:
             {k: nbt_string(v) for k, v in entry["Properties"].items()}
         )
     return nbt_compound(comp)
-
 
 def generate_litematic(
     out_path: Path,
@@ -371,7 +293,6 @@ def generate_litematic(
 
     packed_longs = pack_litematica_bit_array(indices, len(palette))
 
-    # Real TileEntity for the center chest at (2, 1, 2)
     chest_te = nbt_compound(
         {
             "id": nbt_string("minecraft:chest"),
@@ -466,18 +387,6 @@ def generate_litematic(
         "syncmatica_hash": syncmatica_file_hash(gz_bytes),
     }
 
-
-# ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
-# Declarative, Extensible Test-Map-as-Code Registry ("Akai Test Island")
-#
-# To add a new module test zone in the future, simply define a new function
-# decorated with `@register_zone(...)` returning its setup commands (and an
-# optional `kit` callback for player items). No binary world saves are ever
-# committed to Git — every test run spins up a clean void world from code.
-# ---------------------------------------------------------------------------
-
-
 @dataclass(frozen=True)
 class TestZone:
     zone_id: str
@@ -496,9 +405,7 @@ class TestZone:
             "tests": list(self.tests),
         }
 
-
 ZONE_REGISTRY: list[TestZone] = []
-
 
 def register_zone(
     zone_id: str,
@@ -524,11 +431,8 @@ def register_zone(
 
     return _decorator
 
-
 def build_base_island_commands() -> list[str]:
-    """Shared deterministic void-world rules, forceload, and base stone platform."""
     return [
-        # 1. Deterministic MC 26.3 environment rules + force-load island chunks
         "gamerule advance_time false",
         "gamerule advance_weather false",
         "gamerule spawn_mobs false",
@@ -537,20 +441,16 @@ def build_base_island_commands() -> list[str]:
         "weather clear",
         "setworldspawn 0 64 0",
         "forceload add -16 -16 16 24",
-        # 2. Clear air volume & lay down the void test island platform (33x41 at y=63)
         "fill -16 64 -16 16 74 24 minecraft:air",
         "fill -16 63 -16 16 63 24 minecraft:smooth_stone",
-        # Quartz perimeter border
         "fill -16 63 -16 16 63 -16 minecraft:quartz_block",
         "fill -16 63 24 16 63 24 minecraft:quartz_block",
         "fill -16 63 -16 -16 63 24 minecraft:quartz_block",
         "fill 16 63 -16 16 63 24 minecraft:quartz_block",
-        # Glass safety parapet around edges so entities never fall into void
         "fill -16 64 -16 16 64 -16 minecraft:light_gray_stained_glass",
         "fill -16 64 24 16 64 24 minecraft:light_gray_stained_glass",
         "fill -16 64 -16 -16 64 24 minecraft:light_gray_stained_glass",
         "fill 16 64 -16 16 64 24 minecraft:light_gray_stained_glass",
-        # Lighting grid embedded in floor
         "setblock 0 63 -8 minecraft:sea_lantern",
         "setblock 0 63 8 minecraft:sea_lantern",
         "setblock -8 63 0 minecraft:sea_lantern",
@@ -559,7 +459,6 @@ def build_base_island_commands() -> list[str]:
         "setblock -8 63 14 minecraft:sea_lantern",
         "setblock 8 63 14 minecraft:sea_lantern",
     ]
-
 
 @register_zone(
     zone_id="spawn_hub",
@@ -573,7 +472,6 @@ def _zone_spawn_hub() -> list[str]:
         "setblock 0 63 0 minecraft:gold_block",
     ]
 
-
 def _quick_shulker_kit(player_name: str) -> list[str]:
     return [
         (
@@ -586,7 +484,6 @@ def _quick_shulker_kit(player_name: str) -> list[str]:
         f"give {player_name} minecraft:ender_chest 1",
         f"give {player_name} minecraft:emerald 64",
     ]
-
 
 @register_zone(
     zone_id="quick_shulker_station",
@@ -605,7 +502,6 @@ def _quick_shulker_kit(player_name: str) -> list[str]:
 def _zone_quick_shulker() -> list[str]:
     return [
         "fill 6 63 -2 12 63 6 minecraft:light_blue_concrete",
-        # Test Chest at (8, 64, 0) pre-filled with Shulker Boxes, Ender Chest, Crafting Table, Furnace
         (
             'setblock 8 64 0 minecraft:chest[facing=west]{Items:['
             '{Slot:0b,id:"minecraft:cyan_shulker_box",count:1,components:{"minecraft:container":['
@@ -621,7 +517,6 @@ def _zone_quick_shulker() -> list[str]:
             '{Slot:4b,id:"minecraft:furnace",count:1}'
             ']} replace'
         ),
-        # Test Barrel at (8, 64, 2) pre-filled with Lime Shulker Box + Workstations
         (
             'setblock 8 64 2 minecraft:barrel[facing=west]{Items:['
             '{Slot:0b,id:"minecraft:lime_shulker_box",count:1,components:{"minecraft:container":['
@@ -631,10 +526,8 @@ def _zone_quick_shulker() -> list[str]:
             '{Slot:2b,id:"minecraft:anvil",count:1}'
             ']} replace'
         ),
-        # Placed Ender Chest block at (8, 64, 4)
         "setblock 8 64 4 minecraft:ender_chest[facing=west] replace",
     ]
-
 
 @register_zone(
     zone_id="quick_villager_pens",
@@ -651,19 +544,15 @@ def _zone_quick_shulker() -> list[str]:
 def _zone_quick_villager() -> list[str]:
     return [
         "fill -12 63 -2 -5 63 6 minecraft:lime_terracotta",
-        # Pen A fences around (-9.5, 64, 0.5)
         "fill -11 64 -2 -7 64 2 minecraft:oak_fence",
         "fill -10 64 -1 -8 64 1 minecraft:air",
         "setblock -7 64 0 minecraft:oak_fence_gate[facing=east]",
-        # Pen B fences around (-9.5, 64, 4.5)
         "fill -11 64 2 -7 64 6 minecraft:oak_fence",
         "fill -10 64 3 -8 64 5 minecraft:air",
         "setblock -7 64 4 minecraft:oak_fence_gate[facing=east]",
-        # Remove stale test entities before summoning fresh ones
         "kill @e[type=minecraft:villager]",
         "kill @e[type=minecraft:minecart]",
         "kill @e[type=minecraft:oak_boat]",
-        # Pen A: Master Librarian with Mending I enchanted book + Bookshelf + Paper trades
         (
             'summon minecraft:villager -9.5 64 0.5 {'
             'NoAI:1b,PersistenceRequired:1b,'
@@ -677,7 +566,6 @@ def _zone_quick_villager() -> list[str]:
             '{buy:{id:"minecraft:paper",count:24},sell:{id:"minecraft:emerald",count:1},maxUses:16,xp:2}'
             ']}}'
         ),
-        # Pen B: Taiga Farmer with Wheat / Bread / Golden Carrot trades
         (
             'summon minecraft:villager -9.5 64 4.5 {'
             'NoAI:1b,PersistenceRequired:1b,'
@@ -689,12 +577,10 @@ def _zone_quick_villager() -> list[str]:
             '{buy:{id:"minecraft:emerald",count:3},sell:{id:"minecraft:golden_carrot",count:3},maxUses:12,xp:10}'
             ']}}'
         ),
-        # Pen C: Vehicle dock (rail + minecart at (-6, 64, 2) and oak boat at (-6, 64, 4))
         "setblock -6 64 2 minecraft:rail",
         "summon minecraft:minecart -6 64.2 2 {}",
         "summon minecraft:oak_boat -6 64.1 4 {}",
     ]
-
 
 @register_zone(
     zone_id="servux_syncmatica_arena",
@@ -717,10 +603,8 @@ def _zone_quick_villager() -> list[str]:
 def _zone_servux_syncmatica() -> list[str]:
     return [
         "fill -6 63 11 8 63 19 minecraft:gray_concrete",
-        # Yellow placement outline for akai_test_pavilion.litematic (-4..0, 63, 12..16)
         "fill -4 63 12 0 63 16 minecraft:yellow_concrete",
         "fill -3 63 13 -1 63 15 minecraft:light_gray_concrete",
-        # Reference Pavilion built next door at (2..6, 64..68, 12..16) matching the schematic
         "fill 2 64 12 6 64 16 minecraft:polished_deepslate",
         "fill 3 64 13 5 64 15 minecraft:oak_planks",
         "fill 2 65 12 2 67 12 minecraft:quartz_pillar",
@@ -733,7 +617,6 @@ def _zone_servux_syncmatica() -> list[str]:
         "fill 2 68 12 6 68 16 minecraft:polished_deepslate",
         "fill 3 68 13 5 68 15 minecraft:glass",
         "setblock 4 68 14 minecraft:sea_lantern",
-        # Reference NBT chest inside pavilion at (4, 65, 14) for servux:entity_data / litematics
         (
             'setblock 4 65 14 minecraft:chest[facing=north]{Items:['
             '{Slot:0b,id:"minecraft:diamond",count:16},'
@@ -743,11 +626,9 @@ def _zone_servux_syncmatica() -> list[str]:
         ),
     ]
 
-
 MAP_ZONES: dict[str, dict[str, Any]] = {
     z.zone_id: z.to_manifest_dict() for z in ZONE_REGISTRY
 }
-
 
 def resolve_zones(zone_ids: list[str] | None = None) -> list[TestZone]:
     if not zone_ids:
@@ -758,22 +639,15 @@ def resolve_zones(zone_ids: list[str] | None = None) -> list[TestZone]:
         raise ValueError(f"Unknown test zone(s): {unknown}. Available: {list(by_id.keys())}")
     return [by_id[zid] for zid in zone_ids]
 
-
 def build_map_setup_commands(zones: list[str] | None = None) -> list[str]:
-    """
-    Returns ordered server console commands that carve and populate the
-    deterministic void test island ("Akai Test Island") from registered TestZones.
-    """
     cmds = build_base_island_commands()
     for z in resolve_zones(zones):
         cmds.extend(z.build_commands())
     return cmds
 
-
 def build_player_kit_commands(
     player_name: str, zones: list[str] | None = None
 ) -> list[str]:
-    """Gives the test player the aggregated starter kit from all selected zones."""
     cmds = [
         f"tp {player_name} 0.5 64 0.5 0 0",
         f"clear {player_name}",
@@ -782,7 +656,6 @@ def build_player_kit_commands(
         if z.kit_commands is not None:
             cmds.extend(z.kit_commands(player_name))
     return cmds
-
 
 def write_test_map_bundle(
     out_dir: Path, zones: list[str] | None = None
@@ -815,7 +688,6 @@ def write_test_map_bundle(
     )
     return manifest
 
-
 def run_self_test() -> None:
     with tempfile.TemporaryDirectory(prefix="akai_map_selftest_") as td:
         out = Path(td)
@@ -823,7 +695,6 @@ def run_self_test() -> None:
         lit_path = Path(manifest["schematic"]["file_path"])
         assert lit_path.is_file(), "litematic file missing"
 
-        # 1. Round-trip decompress & decode GZIP NBT
         raw = gzip.decompress(lit_path.read_bytes())
         root_name, root = decode_nbt_root(raw)
         assert root_name == ""
@@ -831,7 +702,6 @@ def run_self_test() -> None:
         assert root["SubVersion"] == LITEMATIC_SUBVERSION
         assert root["MinecraftDataVersion"] == MC_DATA_VERSION
 
-        # 2. Verify metadata and bit-packed voxel round-trip
         meta = root["Metadata"]
         assert meta["Name"] == "Akai Test Pavilion"
         assert meta["RegionCount"] == 1
@@ -847,18 +717,15 @@ def run_self_test() -> None:
         assert decoded == expected_indices, "LitematicaBitArray round-trip mismatch"
         assert meta["TotalBlocks"] == sum(1 for x in expected_indices if x != 0)
 
-        # 3. Verify TileEntity chest inside schematic
         tes = region["TileEntities"]
         assert len(tes) == 1
         assert tes[0]["id"] == "minecraft:chest"
         assert (tes[0]["x"], tes[0]["y"], tes[0]["z"]) == (2, 1, 2)
         assert len(tes[0]["Items"]) == 2
 
-        # 4. Verify Syncmatica hash is valid UUIDv3
         h = uuid.UUID(manifest["schematic"]["syncmatica_hash"])
         assert h.version == 3, f"expected UUIDv3, got v{h.version}"
 
-        # 5. Verify declarative TestZone registry, filtering & commands
         gen = json.loads(VOID_WORLD_GENERATOR_SETTINGS)
         assert gen["biome"] == "minecraft:the_void"
         assert set(MAP_ZONES.keys()) == {
@@ -873,7 +740,6 @@ def run_self_test() -> None:
         assert any("minecraft:oak_boat" in c for c in cmds)
         assert any("minecraft:barrel" in c for c in cmds)
 
-        # Verify subset zone filtering works cleanly
         qs_only = build_map_setup_commands(["quick_shulker_station"])
         assert any("cyan_shulker_box" in c for c in qs_only)
         assert not any("minecraft:librarian" in c for c in qs_only)
@@ -883,7 +749,6 @@ def run_self_test() -> None:
             f"{lit_path.name} ({manifest['schematic']['size_bytes']} B, {meta['TotalBlocks']} blocks, "
             f"syncmatica hash={h})"
         )
-
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Build Akai E2E void test map & .litematic bundle")
@@ -906,7 +771,6 @@ def main() -> int:
     manifest = write_test_map_bundle(args.out_dir, zones=zone_list)
     print(json.dumps(manifest, indent=2, ensure_ascii=False))
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -213,7 +213,6 @@ mod tests {
                 classify_item(&host, &stack, &cfg),
                 Some(QuickTarget::ShulkerBox { .. })
             ));
-            // Stacked shulkers are rejected.
             let stacked = test_host_item(&host, id, 2);
             assert!(classify_item(&host, &stacked, &cfg).is_none());
         }
@@ -270,7 +269,6 @@ mod tests {
             );
         }
 
-        // Unopened loot-table shulker box must be blocked.
         let mut loot_shulker = test_host_item(&host, "minecraft:shulker_box", 1);
         let mut nbt = mod_api::Compound::new();
         nbt.insert(

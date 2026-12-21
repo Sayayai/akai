@@ -29,15 +29,6 @@ pub struct PendingContainerAction {
     pub kind: PendingContainerActionKind,
 }
 
-/// Queue of container-click QuickShulker actions deferred until `ServerTickEnd`.
-///
-/// Horizon invokes `Hooks::container_click` while the clicking player is swapped in (`as_guest`),
-/// during which `player.container_menu(host)` returns `None` (preventing block/ender container
-/// slot resolution) and cancelling the click immediately resends the old window right after the
-/// hook returns. Deferring execution to `ServerTickEnd` runs outside `as_guest` on the very same
-/// server tick (<1 ms later), where `player.container_menu(host)`, `menu.slot_backing`,
-/// `host.open_menu`, and `player.open_station` all operate cleanly on both player inventories
-/// (`window == 0`) and open containers (`window != 0`, e.g., chests, barrels, ender chests).
 #[derive(Default)]
 pub struct PendingContainerQueue {
     actions: Mutex<Vec<PendingContainerAction>>,
@@ -72,7 +63,6 @@ impl PendingContainerQueue {
     }
 }
 
-/// Handles right-clicks inside player inventory or containers (quick open or bundle insertion).
 pub fn handle_container_click(
     host: &mut dyn ServerHost,
     event: &mut ContainerClickEvent<'_>,
@@ -102,7 +92,6 @@ pub fn handle_container_click_with_perm(
         return Flow::Continue;
     }
 
-    // Keep source slot locked while a QuickShulker window is already open.
     if matches!(
         menus.on_container_click_guard(host, event, cfg),
         Flow::Cancel
@@ -110,12 +99,10 @@ pub fn handle_container_click_with_perm(
         return Flow::Cancel;
     }
 
-    // Only right-click with pickup mode (`mode == 0 && button == 1`) triggers inventory quick-open or bundling.
     if event.mode != 0 || event.button != 1 {
         return Flow::Continue;
     }
 
-    // Never intercept clicks inside an active QuickShulker chest menu itself (`menu_clicked` handles that).
     if menus.has_open_session(event.player) {
         return Flow::Continue;
     }
@@ -127,9 +114,6 @@ pub fn handle_container_click_with_perm(
         return Flow::Continue;
     };
 
-    // Prefer the authoritative `event.clicked` stack passed by Horizon (available for both window 0
-    // and open block/ender containers even while `as_guest` is active), falling back to player
-    // inventory slot lookup for window 0.
     let clicked_stack = match event.clicked {
         Some(stack) => stack.clone(),
         None if event.window == 0 => {
@@ -150,7 +134,6 @@ pub fn handle_container_click_with_perm(
         None => return Flow::Continue,
     };
 
-    // Case A: Cursor is empty -> open clicked shulker/station/ender chest if enabled.
     if event.carried.is_none() {
         let allowed_in_window = if event.window == 0 {
             cfg.right_click_in_inventory
@@ -173,7 +156,6 @@ pub fn handle_container_click_with_perm(
         return Flow::Cancel;
     }
 
-    // Case B: Cursor has items -> try bundling into clicked shulker box.
     if !cfg.enable_bundling || !cfg.shulker_box {
         return Flow::Continue;
     }
@@ -201,7 +183,6 @@ pub fn handle_container_click_with_perm(
     Flow::Cancel
 }
 
-/// Flushes deferred QuickShulker inventory/container actions at `ServerTickEnd` (outside `as_guest`).
 pub fn flush_pending_actions(
     host: &mut dyn ServerHost,
     cfg: &QuickShulkerConfig,
@@ -282,8 +263,6 @@ pub fn flush_pending_actions(
                     continue;
                 }
 
-                // Deduct cursor FIRST inside a transaction so a cursor failure can never dupe items
-                // into the shulker box; if writing the shulker subsequently fails, refund the cursor.
                 let cursor_place = ItemPlace::PlayerCursor { menu };
                 let tx_ok = host
                     .transaction(|host, tx| {
@@ -357,7 +336,6 @@ pub fn flush_pending_actions(
     }
 }
 
-/// Inserts as much of `incoming` as fits into `shulker` (27 slots), returning `(did_insert, remainder)`.
 pub fn bundle_into_shulker(
     shulker: &mut ItemStack,
     incoming: &ItemStack,
@@ -369,7 +347,6 @@ pub fn bundle_into_shulker(
     let mut slots = read_container_slots(shulker, host, 27);
     let mut left = incoming.count();
 
-    // Pass 1: merge with matching partial stacks.
     for slot in &mut slots {
         if left == 0 {
             break;
@@ -387,7 +364,6 @@ pub fn bundle_into_shulker(
         }
     }
 
-    // Pass 2: place remainder into first empty slot.
     if left > 0 {
         for slot in &mut slots {
             if slot.is_none() {
@@ -423,7 +399,6 @@ pub fn bundle_into_shulker(
     (true, remainder)
 }
 
-/// Resolves `(SourcePlace, ItemStack, is_player_inventory_slot)` outside `as_guest`.
 pub(crate) fn resolve_click_source(
     host: &mut dyn ServerHost,
     player: PlayerRef,
@@ -473,7 +448,6 @@ pub(crate) fn resolve_click_source(
         return Some((src, stack, is_player_slot));
     }
 
-    // Fallback for window 0 in lightweight unit tests without a live container menu handle.
     if window == 0
         && let Some(inv_slot) = resolve_player_inv_slot_in_container(host, player, window, raw_slot)
     {

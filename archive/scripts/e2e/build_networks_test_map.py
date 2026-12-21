@@ -1,33 +1,4 @@
 #!/usr/bin/env python3
-"""
-Akai NetworksExpansion Void Test Map & Companion SQLite Seeder.
-
-Builds a deterministic MC 26.3 void-world test island ("Akai NetworksExpansion Lab")
-by reusing `build_test_map.py` NBT/Litematica/TestZone helpers, with seven clearly
-laid-out NetworksExpansion testing zones:
-
-  - Zone 1 (  0, 64,   0): Spawn & Command Hub (/akai status, /networks guide, status/list/inspect/storage)
-  - Zone 2 (-14, 64,  -4): Power & Storage Test Bay (Controller, Bridges, Quantum Storage, Expansion Drawer,
-                           CellNet Drive/Monitor, Power Node/Outlet/Display, Grid & Crafting Grid)
-  - Zone 3 (  8, 64,   0): Line-Transfer 32-Block Test Corridor (x=8..40 with 8m markers, chests, barrels, hoppers)
-  - Zone 4 (-14, 64,  12): Crafting & Assembly Bay (Encoder, Auto-Crafter, Assembly Drive/Monitor/Workshop, recipe chests)
-  - Zone 5 (  8, 64,  14): Wireless Link Towers (Tower A Transmitter at x=9 <-> Tower B Receiver at x=29, y=75)
-  - Zone 6 (  0, 64, -14): Supply & Probe Depot (bulk stocked chests & NBT test items)
-  - Zone 7 ( 18, 64, -14): Survival Crafting & Workbench Arena (Vanilla Crafting Table for Shift+RightClick
-                           EnhancedCraftingTable, NTW_EXPANSION_WORKBENCH, NTW_QUANTUM_WORKBENCH,
-                           NTW_EXPANSION_STORAGE_UNIT_UPGRADE_TABLE, & raw vanilla ingredient chest)
-
-Also optionally pre-seeds companion SQLite databases (`world/data.db` matching Akai's
-v1 STRICT schema + `world/networks.db` with pre-populated blocks, quantum storage,
-drawers, CellNet cells, wireless links, and power grid state) so players or automated
-`minecraft-mod-mcp` tests can immediately exercise every NetworksExpansion feature on join.
-
-Usage:
-  python3 scripts/e2e/build_networks_test_map.py --out /tmp/networks_test_world
-  python3 scripts/e2e/build_networks_test_map.py --out-dir /tmp/networks_test_world --no-seed-db
-  python3 scripts/e2e/build_networks_test_map.py --list-zones
-  python3 scripts/e2e/build_networks_test_map.py --self-test
-"""
 
 from __future__ import annotations
 
@@ -47,8 +18,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-import build_test_map  # noqa: E402
-from build_test_map import (  # noqa: E402
+import build_test_map
+from build_test_map import (
     LITEMATIC_SUBVERSION,
     LITEMATIC_VERSION,
     MC_DATA_VERSION,
@@ -76,7 +47,6 @@ LAB_MAP_NAME = "Akai NetworksExpansion Lab (Void)"
 LINE_CORRIDOR_LENGTH = 32
 DEFAULT_TEST_PLAYER = "AkaiTester"
 
-# Canonical NetworksExpansion test item kit (matches `/networks give <ITEM_ID> <COUNT>`)
 NETWORKS_GIVE_KIT: list[tuple[str, int]] = [
     ("NTW_CONTROLLER", 1),
     ("NTW_BRIDGE", 16),
@@ -89,16 +59,13 @@ NETWORKS_GIVE_KIT: list[tuple[str, int]] = [
     ("NTW_LINE_TRANSFER", 1),
 ]
 
-
 def offline_player_uuid(player_name: str) -> str:
-    """Computes Minecraft's canonical offline-mode UUIDv3 (`OfflinePlayer:<name>`)."""
     import hashlib
 
     raw = bytearray(hashlib.md5(f"OfflinePlayer:{player_name}".encode("utf-8")).digest())
     raw[6] = (raw[6] & 0x0F) | 0x30
     raw[8] = (raw[8] & 0x3F) | 0x80
     return str(uuid.UUID(bytes=bytes(raw)))
-
 
 def _sign_cmd(
     x: int,
@@ -108,28 +75,13 @@ def _sign_cmd(
     rotation: int = 0,
     wood: str = "oak",
 ) -> str:
-    """Formats an MC 26.3 standing sign setblock command with clean front_text."""
     msgs = ",".join(json.dumps(line, ensure_ascii=False) for line in lines)
     return (
         f"setblock {x} {y} {z} minecraft:{wood}_sign[rotation={rotation}]"
         f"{{front_text:{{messages:[{msgs}]}}}} replace"
     )
 
-
-# ---------------------------------------------------------------------------
-# NetworksExpansion Starter Pod Schematic (5x4x5 real .litematic)
-# ---------------------------------------------------------------------------
-
-
 def build_networks_pod_voxels() -> tuple[tuple[int, int, int], list[dict[str, Any]], list[int]]:
-    """
-    Builds a 5x4x5 NetworksExpansion Starter Pod schematic:
-      - y=0: polished_deepslate base with cyan_concrete center
-      - y=1: Controller anchor (lodestone at 2,1,2), Bridge arms (light_blue_stained_glass),
-             Quantum Storage chest (2,1,1) & Drawer barrel (2,1,3)
-      - y=2: Sea lantern status beacon at (2,2,2) + glass frame
-      - y=3: Polished deepslate cap
-    """
     sx, sy, sz = 5, 4, 5
     palette = [
         {"Name": "minecraft:air"},
@@ -149,20 +101,17 @@ def build_networks_pod_voxels() -> tuple[tuple[int, int, int], list[dict[str, An
     def set_block(x: int, y: int, z: int, pal_idx: int) -> None:
         indices[(y * sz + z) * sx + x] = pal_idx
 
-    # Floor (y = 0)
     for x in range(sx):
         for z in range(sz):
             inner = 1 <= x <= 3 and 1 <= z <= 3
             set_block(x, 0, z, 2 if inner else 1)
 
-    # Core network pod (y = 1)
-    set_block(2, 1, 2, 3)  # Controller anchor
-    set_block(1, 1, 2, 4)  # West bridge
-    set_block(3, 1, 2, 4)  # East bridge
-    set_block(2, 1, 1, 6)  # Quantum storage chest
-    set_block(2, 1, 3, 7)  # Drawer barrel
+    set_block(2, 1, 2, 3)
+    set_block(1, 1, 2, 4)
+    set_block(3, 1, 2, 4)
+    set_block(2, 1, 1, 6)
+    set_block(2, 1, 3, 7)
 
-    # Beacon + corner pillars (y = 2)
     set_block(2, 2, 2, 5)
     for cx in (0, 4):
         for cz in (0, 4):
@@ -170,13 +119,11 @@ def build_networks_pod_voxels() -> tuple[tuple[int, int, int], list[dict[str, An
             set_block(cx, 2, cz, 4)
             set_block(cx, 3, cz, 1)
 
-    # Roof cap (y = 3)
     for x in range(1, 4):
         for z in range(1, 4):
             set_block(x, 3, z, 4 if (x == 2 and z == 2) else 1)
 
     return (sx, sy, sz), palette, indices
-
 
 def generate_networks_litematic(
     out_path: Path,
@@ -292,13 +239,7 @@ def generate_networks_litematic(
         "syncmatica_hash": syncmatica_file_hash(gz_bytes),
     }
 
-
-# ---------------------------------------------------------------------------
-# Declarative NetworksExpansion Lab Zone Registry
-# ---------------------------------------------------------------------------
-
 NETWORKS_ZONE_REGISTRY: list[TestZone] = []
-
 
 def register_networks_zone(
     zone_id: str,
@@ -324,11 +265,8 @@ def register_networks_zone(
 
     return _decorator
 
-
 def build_base_lab_commands() -> list[str]:
-    """Deterministic MC 26.3 void-world gamerules, chunk forceload, and main lab platform."""
     return [
-        # 1. Deterministic MC 26.3 rules + force-load full NetworksExpansion Lab footprint
         "gamerule advance_time false",
         "gamerule advance_weather false",
         "gamerule spawn_mobs false",
@@ -337,20 +275,16 @@ def build_base_lab_commands() -> list[str]:
         "weather clear",
         "setworldspawn 0 64 0",
         "forceload add -32 -32 48 32",
-        # 2. Clear air volume (y=64..82) & lay base smooth_stone platform (-24..44, y=63, -24..28)
         "fill -24 64 -24 44 82 28 minecraft:air",
         "fill -24 63 -24 44 63 28 minecraft:smooth_stone",
-        # Quartz perimeter border
         "fill -24 63 -24 44 63 -24 minecraft:quartz_block",
         "fill -24 63 28 44 63 28 minecraft:quartz_block",
         "fill -24 63 -24 -24 63 28 minecraft:quartz_block",
         "fill 44 63 -24 44 63 28 minecraft:quartz_block",
-        # Light-gray glass safety parapet so players/items never fall into void
         "fill -24 64 -24 44 64 -24 minecraft:light_gray_stained_glass",
         "fill -24 64 28 44 64 28 minecraft:light_gray_stained_glass",
         "fill -24 64 -24 -24 64 28 minecraft:light_gray_stained_glass",
         "fill 44 64 -24 44 64 28 minecraft:light_gray_stained_glass",
-        # Embedded sea lantern lighting grid across the lab
         "setblock 0 63 -8 minecraft:sea_lantern",
         "setblock 0 63 8 minecraft:sea_lantern",
         "setblock -14 63 -10 minecraft:sea_lantern",
@@ -361,7 +295,6 @@ def build_base_lab_commands() -> list[str]:
         "setblock 18 63 15 minecraft:sea_lantern",
         "setblock 38 63 15 minecraft:sea_lantern",
     ]
-
 
 def _hub_kit(player_name: str) -> list[str]:
     cmds = [f"networks give {item_id} {count}" for item_id, count in NETWORKS_GIVE_KIT]
@@ -374,7 +307,6 @@ def _hub_kit(player_name: str) -> list[str]:
         ]
     )
     return cmds
-
 
 @register_networks_zone(
     zone_id="spawn_command_hub",
@@ -422,7 +354,6 @@ def _zone_spawn_command_hub() -> list[str]:
             ),
             rotation=12,
         ),
-        # Starter supply chest stocked with vanilla test materials
         (
             'setblock 2 64 -2 minecraft:chest[facing=south]{Items:['
             '{Slot:0b,id:"minecraft:diamond",count:64},'
@@ -436,7 +367,6 @@ def _zone_spawn_command_hub() -> list[str]:
             '{Slot:8b,id:"minecraft:chest",count:16}'
             "]} replace"
         ),
-        # Shulker test crate for nested container & transfer tests
         (
             'setblock -2 64 -2 minecraft:barrel[facing=south]{Items:['
             '{Slot:0b,id:"minecraft:cyan_shulker_box",count:1,components:{"minecraft:container":['
@@ -448,7 +378,6 @@ def _zone_spawn_command_hub() -> list[str]:
             "]} replace"
         ),
     ]
-
 
 @register_networks_zone(
     zone_id="power_storage_bay",
@@ -476,19 +405,16 @@ def _zone_spawn_command_hub() -> list[str]:
 )
 def _zone_power_storage_bay() -> list[str]:
     return [
-        # Cyan/blue concrete pad for Power & Storage Bay (-19..-8, y=63, -8..2)
         "fill -19 63 -8 -8 63 2 minecraft:cyan_concrete",
         "fill -18 63 -7 -9 63 1 minecraft:light_blue_concrete",
-        # Colored floor markers for each functional sub-bay
-        "setblock -14 63 -4 minecraft:gold_block",       # Controller pad
-        "fill -13 63 -4 -10 63 -4 minecraft:blue_concrete",  # Bridge spine
-        "setblock -12 63 -6 minecraft:diamond_block",    # Quantum Storage #1 pad
-        "setblock -10 63 -6 minecraft:diamond_block",    # Quantum Storage #2 pad
-        "setblock -12 63 -2 minecraft:emerald_block",    # Expansion Drawer pad
-        "setblock -14 63 0 minecraft:amethyst_block",    # CellNet Drive / Monitor pad
-        "setblock -16 63 -4 minecraft:redstone_block",   # Power Node / Outlet pad
-        "setblock -10 63 -2 minecraft:lapis_block",      # Grid & Crafting Grid pad
-        # Zone signs
+        "setblock -14 63 -4 minecraft:gold_block",
+        "fill -13 63 -4 -10 63 -4 minecraft:blue_concrete",
+        "setblock -12 63 -6 minecraft:diamond_block",
+        "setblock -10 63 -6 minecraft:diamond_block",
+        "setblock -12 63 -2 minecraft:emerald_block",
+        "setblock -14 63 0 minecraft:amethyst_block",
+        "setblock -16 63 -4 minecraft:redstone_block",
+        "setblock -10 63 -2 minecraft:lapis_block",
         _sign_cmd(
             -14,
             64,
@@ -503,7 +429,6 @@ def _zone_power_storage_bay() -> list[str]:
             ("CellNet Drive", "EnderDrive Bay", "SQLite Persist", "/networks list"),
             rotation=0,
         ),
-        # Input chest stocked with items to import into Quantum/Drawer/Cell storage
         (
             'setblock -16 64 -2 minecraft:chest[facing=east]{Items:['
             '{Slot:0b,id:"minecraft:diamond",count:64},'
@@ -516,10 +441,8 @@ def _zone_power_storage_bay() -> list[str]:
             '{Slot:7b,id:"minecraft:lapis_lazuli",count:64}'
             "]} replace"
         ),
-        # Output chest ready for export/pusher verification
         "setblock -16 64 -6 minecraft:chest[facing=east]{Items:[]} replace",
     ]
-
 
 @register_networks_zone(
     zone_id="line_transfer_corridor",
@@ -542,16 +465,13 @@ def _zone_power_storage_bay() -> list[str]:
 )
 def _zone_line_transfer_corridor() -> list[str]:
     cmds = [
-        # 32-block corridor floor (x=8..40, z=-2..2, y=63)
         "fill 8 63 -2 40 63 2 minecraft:gray_concrete",
         "fill 8 63 0 40 63 0 minecraft:yellow_concrete",
-        # Distance markers every 8 blocks (0m, 8m, 16m, 24m, 32m)
         "setblock 8 63 -1 minecraft:lime_concrete",
         "setblock 16 63 -1 minecraft:sea_lantern",
         "setblock 24 63 -1 minecraft:sea_lantern",
         "setblock 32 63 -1 minecraft:sea_lantern",
         "setblock 40 63 -1 minecraft:red_concrete",
-        # Corridor signage
         _sign_cmd(
             8,
             64,
@@ -573,7 +493,6 @@ def _zone_line_transfer_corridor() -> list[str]:
             ("32m End Stop", "Dest Chest", "Line Limit OK", "Check Inventory"),
             rotation=0,
         ),
-        # Source chest at 0m (x=8, z=1) stocked with transfer payload
         (
             'setblock 8 64 1 minecraft:chest[facing=north]{Items:['
             '{Slot:0b,id:"minecraft:cobblestone",count:64},'
@@ -583,7 +502,6 @@ def _zone_line_transfer_corridor() -> list[str]:
             '{Slot:4b,id:"minecraft:diamond",count:32}'
             "]} replace"
         ),
-        # Intermediate barrels at 8m, 16m, 24m along the 32-block line
         (
             'setblock 16 64 1 minecraft:barrel[facing=north]{Items:['
             '{Slot:0b,id:"minecraft:stone",count:64}'
@@ -599,12 +517,10 @@ def _zone_line_transfer_corridor() -> list[str]:
             '{Slot:0b,id:"minecraft:glass",count:64}'
             "]} replace"
         ),
-        # Destination chest at 32m (x=40, z=1) + side hopper
         "setblock 40 64 1 minecraft:chest[facing=north]{Items:[]} replace",
         "setblock 40 64 2 minecraft:hopper[facing=north] replace",
     ]
     return cmds
-
 
 @register_networks_zone(
     zone_id="crafting_assembly_bay",
@@ -626,18 +542,14 @@ def _zone_line_transfer_corridor() -> list[str]:
 )
 def _zone_crafting_assembly_bay() -> list[str]:
     return [
-        # Orange terracotta bay (-18..-6, y=63, 9..17)
         "fill -18 63 9 -6 63 17 minecraft:orange_terracotta",
         "fill -17 63 10 -7 63 16 minecraft:smooth_sandstone",
-        # Machine anchor pads
-        "setblock -14 63 12 minecraft:orange_concrete",  # Encoder
-        "setblock -12 63 12 minecraft:orange_concrete",  # Auto-Crafter
-        "setblock -10 63 12 minecraft:lime_concrete",    # Assembly Drive
-        "setblock -8 63 12 minecraft:lime_concrete",     # Assembly Workshop
-        # Vanilla workstations alongside automated pads
+        "setblock -14 63 12 minecraft:orange_concrete",
+        "setblock -12 63 12 minecraft:orange_concrete",
+        "setblock -10 63 12 minecraft:lime_concrete",
+        "setblock -8 63 12 minecraft:lime_concrete",
         "setblock -16 64 12 minecraft:crafting_table replace",
         "setblock -16 64 14 minecraft:furnace[facing=east] replace",
-        # Signs
         _sign_cmd(
             -14,
             64,
@@ -645,7 +557,6 @@ def _zone_crafting_assembly_bay() -> list[str]:
             ("Zone 4: Craft", "& Assembly Bay", "Encoder/Crafter", "Workshop Bench"),
             rotation=0,
         ),
-        # 3 stocked recipe ingredient chests
         (
             'setblock -14 64 15 minecraft:chest[facing=north]{Items:['
             '{Slot:0b,id:"minecraft:oak_planks",count:64},'
@@ -672,7 +583,6 @@ def _zone_crafting_assembly_bay() -> list[str]:
         ),
     ]
 
-
 @register_networks_zone(
     zone_id="wireless_link_towers",
     label="Zone 5 — Wireless Link Towers",
@@ -692,24 +602,19 @@ def _zone_crafting_assembly_bay() -> list[str]:
 )
 def _zone_wireless_link_towers() -> list[str]:
     return [
-        # Base pads for Tower A (x=7..11, z=13..17) and Tower B (x=27..31, z=13..17)
         "fill 7 63 13 11 63 17 minecraft:purple_concrete",
         "fill 27 63 13 31 63 17 minecraft:magenta_concrete",
-        # Sightline walkway connecting Tower A & Tower B
         "fill 12 63 15 26 63 15 minecraft:light_gray_concrete",
-        # Tower A (Transmitter, 3x3 quartz/obsidian pillar up to y=74)
         "fill 8 64 14 10 74 16 minecraft:quartz_pillar",
         "fill 9 65 15 9 73 15 minecraft:sea_lantern",
         "fill 8 74 14 10 74 16 minecraft:purple_concrete",
         "setblock 9 74 15 minecraft:obsidian",
         "fill 9 64 13 9 74 13 minecraft:ladder[facing=north]",
-        # Tower B (Receiver, 3x3 quartz/obsidian pillar up to y=74)
         "fill 28 64 14 30 74 16 minecraft:quartz_pillar",
         "fill 29 65 15 29 73 15 minecraft:sea_lantern",
         "fill 28 74 14 30 74 16 minecraft:magenta_concrete",
         "setblock 29 74 15 minecraft:obsidian",
         "fill 29 64 13 29 74 13 minecraft:ladder[facing=north]",
-        # Signs
         _sign_cmd(
             7,
             64,
@@ -724,7 +629,6 @@ def _zone_wireless_link_towers() -> list[str]:
             ("Zone 5: Tower B", "Receiver Pad", "Top: (29,75,15)", "NTW_REMOTE_4"),
             rotation=0,
         ),
-        # Base & top chests at both towers
         (
             'setblock 7 64 15 minecraft:chest[facing=west]{Items:['
             '{Slot:0b,id:"minecraft:ender_pearl",count:16},'
@@ -735,7 +639,6 @@ def _zone_wireless_link_towers() -> list[str]:
         "setblock 8 75 15 minecraft:chest[facing=east]{Items:[]} replace",
         "setblock 30 75 15 minecraft:chest[facing=west]{Items:[]} replace",
     ]
-
 
 @register_networks_zone(
     zone_id="supply_and_probe_depot",
@@ -800,10 +703,6 @@ def _zone_supply_and_probe_depot() -> list[str]:
         ),
     ]
 
-
-
-# Raw vanilla ingredients stocked in Zone 7 so a survival player can craft
-# the entire starter network from scratch.
 ZONE7_RAW_INGREDIENTS: list[tuple[str, int]] = [
     ("minecraft:cobblestone", 64),
     ("minecraft:emerald", 64),
@@ -818,7 +717,6 @@ ZONE7_RAW_INGREDIENTS: list[tuple[str, int]] = [
     ("minecraft:piston", 32),
     ("minecraft:iron_ingot", 64),
 ]
-
 
 @register_networks_zone(
     zone_id="survival_crafting_arena",
@@ -866,23 +764,18 @@ def _zone_survival_crafting_arena() -> list[str]:
         for slot, (item_id, count) in enumerate(ZONE7_RAW_INGREDIENTS)
     )
     return [
-        # Deepslate & polished diorite arena pad (x=12..24, y=63, z=-18..-10)
         "fill 12 63 -18 24 63 -10 minecraft:deepslate_tiles",
         "fill 13 63 -17 23 63 -11 minecraft:polished_diorite",
-        # Colored floor markers beneath each crafting station
-        "setblock 15 63 -14 minecraft:oak_planks",     # Vanilla crafting table (Shift+RightClick EnhancedCraftingTable)
-        "setblock 17 63 -14 minecraft:emerald_block",  # NTW_EXPANSION_WORKBENCH
-        "setblock 19 63 -14 minecraft:diamond_block",  # NTW_QUANTUM_WORKBENCH
-        "setblock 21 63 -14 minecraft:iron_block",     # NTW_EXPANSION_STORAGE_UNIT_UPGRADE_TABLE
-        "setblock 18 63 -16 minecraft:gold_block",     # Pre-stocked raw vanilla ingredient chest
-        # Placed workstations
+        "setblock 15 63 -14 minecraft:oak_planks",
+        "setblock 17 63 -14 minecraft:emerald_block",
+        "setblock 19 63 -14 minecraft:diamond_block",
+        "setblock 21 63 -14 minecraft:iron_block",
+        "setblock 18 63 -16 minecraft:gold_block",
         "setblock 15 64 -14 minecraft:crafting_table replace",
         "setblock 17 64 -14 minecraft:smithing_table replace",
         "setblock 19 64 -14 minecraft:enchanting_table replace",
         "setblock 21 64 -14 minecraft:anvil[facing=south] replace",
-        # Pre-stocked raw vanilla ingredient chest (all 12 starter-network ingredients)
         f"setblock 18 64 -16 minecraft:chest[facing=south]{{Items:[{chest_items}]}} replace",
-        # Arena signage
         _sign_cmd(
             18,
             64,
@@ -899,11 +792,9 @@ def _zone_survival_crafting_arena() -> list[str]:
         ),
     ]
 
-
 NETWORKS_MAP_ZONES: dict[str, dict[str, Any]] = {
     z.zone_id: z.to_manifest_dict() for z in NETWORKS_ZONE_REGISTRY
 }
-
 
 def resolve_networks_zones(zone_ids: list[str] | None = None) -> list[TestZone]:
     if not zone_ids:
@@ -916,13 +807,11 @@ def resolve_networks_zones(zone_ids: list[str] | None = None) -> list[TestZone]:
         )
     return [by_id[zid] for zid in zone_ids]
 
-
 def build_networks_setup_commands(zones: list[str] | None = None) -> list[str]:
     cmds = build_base_lab_commands()
     for z in resolve_networks_zones(zones):
         cmds.extend(z.build_commands())
     return cmds
-
 
 def build_networks_player_kit_commands(
     player_name: str, zones: list[str] | None = None
@@ -936,21 +825,11 @@ def build_networks_player_kit_commands(
             cmds.extend(z.kit_commands(player_name))
     return cmds
 
-
-# ---------------------------------------------------------------------------
-# Companion SQLite Database Seeder (`world/data.db` + `world/networks.db`)
-# ---------------------------------------------------------------------------
-
-
 def seed_akai_data_db(
     db_path: Path,
     player_name: str = DEFAULT_TEST_PLAYER,
     now_ts: int | None = None,
 ) -> dict[str, Any]:
-    """
-    Creates and seeds an Akai-compatible `world/data.db` (schema v1 STRICT)
-    with the test player and warps to every NetworksExpansion Lab zone.
-    """
     db_path.parent.mkdir(parents=True, exist_ok=True)
     if db_path.exists():
         db_path.unlink()
@@ -1066,19 +945,11 @@ def seed_akai_data_db(
         "warps_seeded": len(warps),
     }
 
-
 def seed_networks_db(
     db_path: Path,
     player_name: str = DEFAULT_TEST_PLAYER,
     now_ts: int | None = None,
 ) -> dict[str, Any]:
-    """
-    Creates and seeds a companion `world/networks.db` SQLite database (WAL mode)
-    with a pre-wired NetworksExpansion topology across Zones 2, 3, and 5:
-      - Controller, Bridges, Quantum Storage x2, Expansion Drawer x1,
-        CellNet Drive + 2 pre-loaded Cells, Grid, Crafting Grid, Power Node,
-        Line-Transfer anchor, and Wireless Transmitter <-> Receiver link.
-    """
     db_path.parent.mkdir(parents=True, exist_ok=True)
     if db_path.exists():
         db_path.unlink()
@@ -1191,7 +1062,6 @@ def seed_networks_db(
             return f"{dim}:{x},{y},{z}"
 
         blocks = [
-            # Zone 2: Power & Storage Bay core network
             (-14, 64, -4, "controller", "NTW_CONTROLLER", "north", {"max_nodes": 2000}),
             (-13, 64, -4, "bridge", "NTW_BRIDGE", "east", {}),
             (-12, 64, -4, "bridge", "NTW_BRIDGE", "east", {}),
@@ -1208,12 +1078,9 @@ def seed_networks_db(
             (-10, 64, -2, "grid", "NTW_GRID_NEW_STYLE", "south", {"new_style": True}),
             (-9, 64, -2, "grid", "NTW_CRAFTING_GRID_NEW_STYLE", "south", {"crafting": True}),
             (-16, 64, -4, "power_node", "NTW_POWER_NODE_1", "east", {"rate": 5000}),
-            # Zone 3: Line-Transfer 32-block corridor anchor
             (8, 64, 0, "line_transfer", "NTW_LINE_TRANSFER", "east", {"max_distance": 32, "transport_mode": "both"}),
-            # Zone 5: Wireless Link Towers
             (9, 75, 15, "wireless_transmitter", "NTW_WIRELESS_TRANSMITTER", "east", {"channel": "lab_main"}),
             (29, 75, 15, "wireless_receiver", "NTW_WIRELESS_RECEIVER", "west", {"channel": "lab_main"}),
-            # Zone 7: Survival Crafting & Workbench Arena
             (17, 64, -14, "expansion_workbench", "NTW_EXPANSION_WORKBENCH", "south", {"workbench": "expansion"}),
             (19, 64, -14, "quantum_workbench", "NTW_QUANTUM_WORKBENCH", "south", {"workbench": "quantum"}),
             (21, 64, -14, "storage_unit_upgrade_table", "NTW_EXPANSION_STORAGE_UNIT_UPGRADE_TABLE", "south", {"workbench": "storage_upgrade"}),
@@ -1228,7 +1095,6 @@ def seed_networks_db(
                 (ck(x, y, z), x, y, z, node_type, item_id, facing, owner_uuid, json.dumps(cfg), ts),
             )
 
-        # Quantum storage rows
         quantum_rows = [
             (ck(-12, 64, -6), 1, "minecraft:diamond", "", 4096, 65536, 0, 1, ts),
             (ck(-10, 64, -6), 1, "minecraft:iron_ingot", "", 16384, 65536, 1, 0, ts),
@@ -1241,7 +1107,6 @@ def seed_networks_db(
             quantum_rows,
         )
 
-        # Expansion drawer rows (4 slots in drawer at -12,64,-2)
         drawer_rows = [
             (ck(-12, 64, -2), 1, 0, "minecraft:emerald", 2048, 32768, 1, 0, ts),
             (ck(-12, 64, -2), 1, 1, "minecraft:gold_ingot", 4096, 32768, 0, 0, ts),
@@ -1256,7 +1121,6 @@ def seed_networks_db(
             drawer_rows,
         )
 
-        # CellNet cells inside Drive at -14,64,0
         cell_rows = [
             (
                 "cell-lab-001",
@@ -1297,7 +1161,6 @@ def seed_networks_db(
             cell_rows,
         )
 
-        # Wireless link between Tower A & Tower B
         con.execute(
             """
             INSERT INTO networks_wireless_links (transmitter_coord_key, receiver_coord_key, channel, owner_uuid, active, updated_at)
@@ -1306,7 +1169,6 @@ def seed_networks_db(
             (ck(9, 75, 15), ck(29, 75, 15), owner_uuid, ts),
         )
 
-        # Power grid state for Zone 2 Controller
         con.execute(
             """
             INSERT INTO networks_power_grids (controller_coord_key, stored_energy, max_energy, tick_generation, tick_consumption, updated_at)
@@ -1330,12 +1192,6 @@ def seed_networks_db(
         "wireless_links_seeded": 1,
         "power_grids_seeded": 1,
     }
-
-
-# ---------------------------------------------------------------------------
-# Bundle Writer
-# ---------------------------------------------------------------------------
-
 
 def write_networks_test_map_bundle(
     out_dir: Path,
@@ -1386,18 +1242,11 @@ def write_networks_test_map_bundle(
     )
     return manifest
 
-
-# ---------------------------------------------------------------------------
-# Offline Self-Test
-# ---------------------------------------------------------------------------
-
-
 def run_self_test() -> None:
     with tempfile.TemporaryDirectory(prefix="akai_ne_map_selftest_") as td:
         out = Path(td)
         manifest = write_networks_test_map_bundle(out, seed_db=True)
 
-        # 1. Verify .litematic round-trip
         lit_path = Path(manifest["schematic"]["file_path"])
         assert lit_path.is_file(), "litematic file missing"
         raw = gzip.decompress(lit_path.read_bytes())
@@ -1416,7 +1265,6 @@ def run_self_test() -> None:
         assert decoded == expected_indices, "LitematicaBitArray round-trip mismatch"
         assert uuid.UUID(manifest["schematic"]["syncmatica_hash"]).version == 3
 
-        # 2. Verify all 7 zones & commands
         expected_zones = {
             "spawn_command_hub",
             "power_storage_bay",
@@ -1434,7 +1282,6 @@ def run_self_test() -> None:
         assert any("setblock 40 64 1 minecraft:chest" in c for c in cmds)
         assert any("setblock 9 74 15 minecraft:obsidian" in c for c in cmds)
         assert any("setblock 29 74 15 minecraft:obsidian" in c for c in cmds)
-        # Zone 7 workbenches & raw vanilla ingredient chest
         assert any("setblock 15 64 -14 minecraft:crafting_table" in c for c in cmds)
         assert any("setblock 17 64 -14 minecraft:smithing_table" in c for c in cmds)
         assert any("setblock 19 64 -14 minecraft:enchanting_table" in c for c in cmds)
@@ -1444,13 +1291,11 @@ def run_self_test() -> None:
         for ingredient_id, _ in ZONE7_RAW_INGREDIENTS:
             assert ingredient_id in zone7_chest_cmds[0], f"missing {ingredient_id} in Zone 7 chest"
 
-        # Verify subset filtering
         line_only = build_networks_setup_commands(["line_transfer_corridor"])
         assert any("fill 8 63 0 40 63 0" in c for c in line_only)
         assert not any("setblock 29 74 15" in c for c in line_only)
         assert not any("setblock 17 64 -14" in c for c in line_only)
 
-        # 3. Verify companion SQLite databases (data.db + networks.db)
         data_db = Path(manifest["seeded_databases"]["data_db"]["db_path"])
         net_db = Path(manifest["seeded_databases"]["networks_db"]["db_path"])
         assert data_db.is_file() and net_db.is_file()
@@ -1494,7 +1339,6 @@ def run_self_test() -> None:
             f"2 quantum / 4 drawer slots / 2 cells)"
         )
 
-
 def main() -> int:
     ap = argparse.ArgumentParser(
         description="Build Akai NetworksExpansion Lab void test map, .litematic & companion SQLite seed"
@@ -1535,7 +1379,6 @@ def main() -> int:
     )
     print(json.dumps(manifest, indent=2, ensure_ascii=False))
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

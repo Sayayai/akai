@@ -7,30 +7,20 @@ use super::types::{
     NetworkMachineData, SortOrder, StoredItemStack, TransferDirection,
 };
 
-/// Maximum custom single-click withdraw amount in Advanced/NewStyle Grids (matches `config.yml`).
 pub const MAX_CUSTOM_GRID_AMOUNT: i32 = 2304;
-/// Maximum custom limit for Quantum Storage (matches `NetworksExpansion`).
 pub const MAX_QUANTUM_CUSTOM_LIMIT: i64 = 140_737_488_355_328;
 
-/// A single rendered slot in a 27-slot (3-row) or 54-slot (6-row) vanilla virtual chest menu.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuiSlotItem {
-    /// Vanilla Minecraft item identifier used as icon (e.g. `"minecraft:diamond"`).
     pub material: String,
-    /// Visual stack count (`1..=64`).
     pub count: i32,
-    /// Formatted/colored display name shown to vanilla Java clients.
     pub name: String,
-    /// Formatted/colored lore lines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lore: Vec<String>,
-    /// Whether to show enchantment glint for active toggles/selected tabs.
     #[serde(default)]
     pub glint: bool,
-    /// Optional backing `ItemKey` when this slot represents a stored or recipe item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_key: Option<ItemKey>,
-    /// Optional semantic tag so click handlers don't rely solely on hardcoded slot numbers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<SlotTag>,
 }
@@ -78,7 +68,6 @@ impl GuiSlotItem {
     }
 }
 
-/// Semantic tag attached to interactive slots for reliable click routing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SlotTag {
@@ -118,11 +107,9 @@ pub enum SlotTag {
     GuideEntry { item_id: String },
 }
 
-/// 100% vanilla-compatible 3-row (27-slot) or 6-row (54-slot) virtual chest menu view.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuiView {
     pub title: String,
-    /// Strictly 3 (27 slots) or 6 (54 slots) for vanilla Java client compatibility.
     pub rows: u8,
     pub slots: Vec<Option<GuiSlotItem>>,
 }
@@ -167,7 +154,6 @@ impl GuiView {
     }
 }
 
-/// All NetworksExpansion GUI screen kinds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GuiKind {
     NetworkGrid {
@@ -227,10 +213,6 @@ pub enum GuiKind {
         viewing_recipe_for: Option<String>,
     },
 }
-
-// ---------------------------------------------------------------------------
-// Decoupled Data Snapshots for Rendering
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Default)]
 pub struct GridSnapshot {
@@ -348,10 +330,6 @@ pub struct ItemFlowSnapshot {
     pub records: Vec<ItemFlowRecord>,
 }
 
-// ---------------------------------------------------------------------------
-// Built-in Guide Book Catalog (Slimefun-style Categories + 3x3 Recipes)
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuideRecipeEntry {
     pub item_id: String,
@@ -359,7 +337,6 @@ pub struct GuideRecipeEntry {
     pub icon_material: String,
     pub craft_type: CraftType,
     pub description: Vec<String>,
-    /// 3x3 crafting grid (row-major, 9 slots). Each slot is an optional item_id or display label.
     pub recipe: [Option<String>; 9],
 }
 
@@ -383,7 +360,6 @@ impl Default for GuideCatalog {
 }
 
 impl GuideCatalog {
-    /// Returns a comprehensive default NetworksExpansion guide catalog for vanilla Java players.
     pub fn builtin_default() -> Self {
         let s = |v: &str| Some(v.to_string());
         Self {
@@ -733,11 +709,6 @@ impl GuideCatalog {
     }
 }
 
-// ---------------------------------------------------------------------------
-// GridSearchEngine (Substring + Lightweight Built-in Chinese Pinyin Matching)
-// ---------------------------------------------------------------------------
-
-/// Case-insensitive substring + lightweight built-in Chinese Pinyin (full & initial) search engine.
 #[derive(Clone, Debug)]
 pub struct GridSearchEngine {
     pub enable_pinyin_search: bool,
@@ -792,7 +763,6 @@ fn is_legacy_format_code(c: char) -> bool {
 #[inline]
 fn has_color_marker(s: &str) -> bool {
     let b = s.as_bytes();
-    // '§' in UTF-8 is [0xC2, 0xA7]; '&' is 0x26.
     b.contains(&b'&') || b.contains(&0xA7)
 }
 
@@ -816,7 +786,6 @@ fn strip_color_codes_into<'a>(s: &'a str, scratch: &'a mut String) -> &'a str {
     scratch.as_str()
 }
 
-/// Cached normalized search metadata per `ItemKey::fingerprint` (thread-local, lock-free, bounded).
 struct CachedSearchMeta {
     clean_lower: String,
     pinyin_full: String,
@@ -903,7 +872,6 @@ impl GridSearchEngine {
             return true;
         }
 
-        // 1. Zero-alloc ASCII fast path on item_id, custom_item_id, and display_name
         if q_is_ascii {
             let qb = q_lower.as_bytes();
             if contains_ascii_ci(&key.item_id, qb) {
@@ -931,7 +899,6 @@ impl GridSearchEngine {
             return false;
         }
 
-        // Non-ASCII query (e.g. CJK): check display_name / searchable_name directly
         if let Some(dn) = &key.display_name {
             let clean = strip_color_codes_into(dn, &mut scratch.clean);
             if clean.contains(q_lower) || clean.to_lowercase().contains(q_lower) {
@@ -947,7 +914,6 @@ impl GridSearchEngine {
         false
     }
 
-    /// Returns true if `key` matches `query` (empty query always matches).
     pub fn matches(&self, key: &ItemKey, query: &str) -> bool {
         let trimmed = query.trim();
         if trimmed.is_empty() {
@@ -963,7 +929,6 @@ impl GridSearchEngine {
         self.matches_normalized(key, &q_lower, q_is_ascii, &mut scratch)
     }
 
-    /// Filters and sorts a slice of `StoredItemStack` for Grid / CraftingGrid / CellBrowser display.
     pub fn filter_and_sort(
         &self,
         items: &[StoredItemStack],
@@ -1027,7 +992,6 @@ impl GridSearchEngine {
                 })
             }),
             SortOrder::Alphabetical => {
-                // Pre-populate search meta cache once per matched item, then sort with a single borrow!
                 SEARCH_META_CACHE.with(|cell| {
                     {
                         let mut map = cell.borrow_mut();
@@ -1072,7 +1036,6 @@ impl GridSearchEngine {
                         }
                     }
                     let map = cell.borrow();
-                    // Build (idx, &str, amount) slice ONCE inside the Ref borrow: ZERO HashMap lookups during O(N log N) sort!
                     let mut keyed: Vec<(usize, &str, i64)> = Vec::with_capacity(idxs.len());
                     for &i in &idxs {
                         let s = &items[i];
@@ -1103,9 +1066,6 @@ impl GridSearchEngine {
         idxs.into_iter().map(|i| items[i].clone()).collect()
     }
 
-    /// Pagination-aware O(N + k log k) partial-sort variant of [`Self::filter_and_sort`].
-    /// Uses `select_nth_unstable_by` to select ONLY the items visible on `page` (e.g. 36-45 slots)
-    /// and clones only those visible items, returning `(page_items, total_matched_count)`.
     pub fn filter_and_sort_page(
         &self,
         items: &[StoredItemStack],
@@ -1156,7 +1116,6 @@ impl GridSearchEngine {
         }
         let end = (start + page_size).min(total);
 
-        // Helper closure to partial-sort any slice in O(N + k log k)
         fn select_page<T, F>(slice: &mut [T], start: usize, end: usize, mut cmp: F)
         where
             F: FnMut(&T, &T) -> std::cmp::Ordering,
@@ -1289,7 +1248,6 @@ impl GridSearchEngine {
     }
 }
 
-/// Strips legacy `§x` / `&x` formatting codes from display names before searching.
 pub fn strip_color_codes(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
@@ -1324,7 +1282,6 @@ fn to_pinyin_full_and_initials_into(text: &str, full: &mut String, initials: &mu
     }
 }
 
-/// Converts common Minecraft & NetworksExpansion Chinese characters to `(full_pinyin, initials)`.
 pub fn to_pinyin_full_and_initials(text: &str) -> (String, String) {
     let mut full = String::with_capacity(text.len());
     let mut initials = String::with_capacity(text.len() / 2);
@@ -1334,7 +1291,6 @@ pub fn to_pinyin_full_and_initials(text: &str) -> (String, String) {
 
 fn lookup_char_pinyin(ch: char) -> Option<&'static str> {
     Some(match ch {
-        // Common Minecraft ores, materials & blocks
         '钻' => "zuan",
         '石' => "shi",
         '铁' => "tie",
@@ -1452,7 +1408,6 @@ fn lookup_char_pinyin(ch: char) -> Option<&'static str> {
         '纸' => "zhi",
         '皮' => "pi",
         '革' => "ge",
-        // Networks & NetworksExpansion terminology
         '网' => "wang",
         '络' => "luo",
         '拓' => "tuo",
@@ -1551,10 +1506,6 @@ fn lookup_char_pinyin(ch: char) -> Option<&'static str> {
     })
 }
 
-// ---------------------------------------------------------------------------
-// Screen Renderers (All 3-row 27-slot or 6-row 54-slot Vanilla Chest Menus)
-// ---------------------------------------------------------------------------
-
 pub fn render_network_grid(
     kind: &GuiKind,
     snapshot: &GridSnapshot,
@@ -1604,7 +1555,6 @@ pub fn render_network_grid(
         );
     }
 
-    // Bottom bar (slots 45..54)
     view.set_slot(
         45,
         GuiSlotItem::icon("minecraft:arrow", "§e上一页")
@@ -1670,9 +1620,7 @@ pub fn render_network_grid(
     view
 }
 
-/// Slot indices for the 3x3 crafting matrix inside `NetworkCraftingGrid` (columns 5..=7, rows 1..=3).
 pub const CRAFTING_MATRIX_SLOTS: [usize; 9] = [14, 15, 16, 23, 24, 25, 32, 33, 34];
-/// Left-side network item area inside `NetworkCraftingGrid` (columns 0..=3, rows 0..=4 => 20 slots).
 pub const CRAFTING_ITEM_SLOTS: [usize; 20] = [
     0, 1, 2, 3, 9, 10, 11, 12, 18, 19, 20, 21, 27, 28, 29, 30, 36, 37, 38, 39,
 ];
@@ -1704,7 +1652,6 @@ pub fn render_crafting_grid(
         6,
     );
 
-    // Left 4x5 network items
     let start = cur_page * per_page;
     for (idx, &slot_pos) in CRAFTING_ITEM_SLOTS.iter().enumerate() {
         if let Some(entry) = filtered.get(start + idx) {
@@ -1722,12 +1669,10 @@ pub fn render_crafting_grid(
         }
     }
 
-    // Vertical divider on column 4 (slots 4, 13, 22, 31, 40)
     for r in 0..5 {
         view.set_slot(r * 9 + 4, GuiSlotItem::filler_pane("minecraft:gray_stained_glass_pane"));
     }
 
-    // 3x3 crafting matrix on columns 5..=7, rows 1..=3
     for (m_idx, &slot_pos) in CRAFTING_MATRIX_SLOTS.iter().enumerate() {
         if let Some(key) = &grid_slots[m_idx] {
             view.set_slot(
@@ -1746,7 +1691,6 @@ pub fn render_crafting_grid(
         }
     }
 
-    // Output slot at slot 26 (row 2, col 8)
     if let Some(out) = &snapshot.output {
         let mut lore = vec![
             format!("§7产物数量: §a{}", out.amount),
@@ -1772,7 +1716,6 @@ pub fn render_crafting_grid(
         );
     }
 
-    // Top-right crafting controls (row 0, cols 5..=8)
     view.set_slot(
         5,
         GuiSlotItem::icon("minecraft:lime_dye", "§a合成 x1")
@@ -1801,7 +1744,6 @@ pub fn render_crafting_grid(
         .with_tag(SlotTag::ToggleSmartMode),
     );
 
-    // Bottom navigation bar (row 5)
     view.set_slot(45, GuiSlotItem::icon("minecraft:arrow", "§e上一页").with_tag(SlotTag::PrevPage));
     view.set_slot(46, GuiSlotItem::icon("minecraft:oak_sign", "§a搜索过滤").with_tag(SlotTag::SearchFilter));
     view.set_slot(47, GuiSlotItem::icon("minecraft:hopper", format!("§b排序: {}", sort_label(*sort))).with_tag(SlotTag::SortToggle));
@@ -1822,7 +1764,6 @@ pub fn render_quantum_storage(snapshot: &QuantumStorageSnapshot) -> GuiView {
         None => ("minecraft:barrier".to_string(), "§7空".to_string(), 0),
     };
 
-    // Center display slot (13)
     let mut center = GuiSlotItem::icon(item_mat, format!("§f{item_name}"))
         .with_count(amount.clamp(1, 64) as i32)
         .with_lore(vec![
@@ -1838,7 +1779,6 @@ pub fn render_quantum_storage(snapshot: &QuantumStorageSnapshot) -> GuiView {
     }
     view.set_slot(13, center);
 
-    // Quick deposit (11) & quick withdraw (15)
     let deposit_lore = if snapshot.stored.is_some() {
         vec!["§7左键存入 1 组 | Shift+左键存入全部匹配".to_string()]
     } else {
@@ -1860,7 +1800,6 @@ pub fn render_quantum_storage(snapshot: &QuantumStorageSnapshot) -> GuiView {
             .with_tag(SlotTag::QuantumWithdraw),
     );
 
-    // Bottom toggles (19: lock, 21: void, 23: custom limit, 25: refresh)
     view.set_slot(
         19,
         GuiSlotItem::icon(
@@ -1969,7 +1908,6 @@ pub fn render_cell_drive(snapshot: &CellDriveSnapshot) -> GuiView {
     };
     let mut view = GuiView::new(title, 3);
 
-    // All 10 drive bays in a 3-row chest (slots 10..=16 + 1..=3, avoiding slot 4 channel & slot 22 power)
     const BAY_SLOTS: [usize; 10] = [10, 11, 12, 13, 14, 15, 16, 1, 2, 3];
     for (idx, &slot_pos) in BAY_SLOTS.iter().enumerate() {
         match snapshot.cells.get(idx).and_then(|c| c.as_ref()) {
@@ -2069,7 +2007,6 @@ pub fn render_cargo_machine(snapshot: &CargoMachineSnapshot) -> GuiView {
     let m = &snapshot.machine;
     let mut view = GuiView::new(format!("§e货运配置 - {}", m.item_id), 6);
 
-    // Row 1 controls: Facing (10), FilterMode (12), MatchOption (14), TransferDirection (16)
     view.set_slot(
         10,
         GuiSlotItem::icon("minecraft:compass", format!("§e朝向: {}", m.facing.as_str()))
@@ -2112,7 +2049,6 @@ pub fn render_cargo_machine(snapshot: &CargoMachineSnapshot) -> GuiView {
         .with_tag(SlotTag::CargoDirection),
     );
 
-    // Template slots (row 3: slots 28..35 => up to 7 template slots)
     for i in 0..7 {
         let slot_pos = 28 + i;
         if let Some(Some(key)) = m.template_items.get(i) {
@@ -2132,7 +2068,6 @@ pub fn render_cargo_machine(snapshot: &CargoMachineSnapshot) -> GuiView {
         }
     }
 
-    // Info row (row 5)
     view.set_slot(
         48,
         GuiSlotItem::icon("minecraft:spyglass", format!("§7最大传输距离: §e{} 格", m.max_distance))
@@ -2155,7 +2090,6 @@ pub fn render_auto_crafter(snapshot: &AutoCrafterSnapshot) -> GuiView {
     };
     let mut view = GuiView::new(title, 3);
 
-    // Slot 11: Blueprint
     view.set_slot(
         11,
         GuiSlotItem::icon(
@@ -2171,7 +2105,6 @@ pub fn render_auto_crafter(snapshot: &AutoCrafterSnapshot) -> GuiView {
         ]),
     );
 
-    // Slot 15: Output preview
     if let Some(out) = &snapshot.blueprint_output {
         view.set_slot(
             15,
@@ -2191,7 +2124,6 @@ pub fn render_auto_crafter(snapshot: &AutoCrafterSnapshot) -> GuiView {
 pub fn render_blueprint_encoder(snapshot: &BlueprintEncoderSnapshot) -> GuiView {
     let mut view = GuiView::new("§9合成蓝图编码器", 6);
 
-    // 3x3 recipe slots (cols 1..=3, rows 1..=3)
     let encoder_matrix = [10, 11, 12, 19, 20, 21, 28, 29, 30];
     for (idx, &slot_pos) in encoder_matrix.iter().enumerate() {
         if let Some(key) = &snapshot.recipe_slots[idx] {
@@ -2210,7 +2142,6 @@ pub fn render_blueprint_encoder(snapshot: &BlueprintEncoderSnapshot) -> GuiView 
         }
     }
 
-    // Encode button (23)
     view.set_slot(
         23,
         GuiSlotItem::icon(
@@ -2228,7 +2159,6 @@ pub fn render_blueprint_encoder(snapshot: &BlueprintEncoderSnapshot) -> GuiView 
         .with_tag(SlotTag::EncodeBlueprint),
     );
 
-    // Output preview (25)
     if let Some(out) = &snapshot.output {
         view.set_slot(
             25,
@@ -2307,7 +2237,6 @@ pub fn render_item_flow_viewer(snapshot: &ItemFlowSnapshot, page: usize) -> GuiV
     view
 }
 
-/// Returns survival crafting instructions (required workbench + command hint) for a `CraftType`.
 pub fn survival_crafting_lore(craft_type: CraftType) -> Vec<String> {
     match craft_type {
         CraftType::CraftingTable => vec![
@@ -2347,7 +2276,6 @@ pub fn render_expansion_guide(
         return GuiView::new("§6网络拓展指南", 6);
     };
 
-    // Recipe detail view
     if let Some(target_id) = viewing_recipe_for
         && let Some(entry) = catalog.find_entry(target_id)
     {
@@ -2376,7 +2304,6 @@ pub fn render_expansion_guide(
             }
         }
 
-        // Craft type icon at slot 23
         let craft_lore = survival_crafting_lore(entry.craft_type);
         view.set_slot(
             23,
@@ -2387,7 +2314,6 @@ pub fn render_expansion_guide(
             .with_lore(craft_lore.clone()),
         );
 
-        // Output item at slot 25
         let mut out_lore = entry.description.clone();
         out_lore.extend(craft_lore);
         if is_op_or_creative {
@@ -2409,11 +2335,9 @@ pub fn render_expansion_guide(
         return view;
     }
 
-    // Category & items view
     let cat_idx = (*category_index).min(catalog.categories.len().saturating_sub(1));
     let mut view = GuiView::new("§6网络拓展指南 (NetworksExpansion)", 6);
 
-    // Row 0: category tabs (slots 0..9)
     for (idx, cat) in catalog.categories.iter().take(9).enumerate() {
         view.set_slot(
             idx,
@@ -2426,7 +2350,6 @@ pub fn render_expansion_guide(
         );
     }
 
-    // Rows 1..4 (slots 9..45 => 36 items per page)
     if let Some(cat) = catalog.categories.get(cat_idx) {
         let per_page = 36usize;
         let total_pages = (cat.entries.len().max(1) + per_page - 1) / per_page;
@@ -2457,10 +2380,6 @@ pub fn render_expansion_guide(
     view.fill_row_with_pane(5, "minecraft:black_stained_glass_pane");
     view
 }
-
-// ---------------------------------------------------------------------------
-// GuiSessionManager, Click Dispatch & Chat Input State
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClickType {
@@ -2597,7 +2516,6 @@ pub struct GuiSession {
     pub window: Option<i32>,
 }
 
-/// Tracks open NetworksExpansion virtual chest sessions and pending chat-input prompts per player.
 #[derive(Default, Debug)]
 pub struct GuiSessionManager {
     sessions: HashMap<u128, GuiSession>,
@@ -2678,7 +2596,6 @@ impl GuiSessionManager {
         self.pending_inputs.get(&player_uuid)
     }
 
-    /// Dispatches a player's click on `slot` in their currently open GUI session.
     pub fn handle_click(
         &mut self,
         player_uuid: u128,
@@ -3109,7 +3026,6 @@ impl GuiSessionManager {
         }
     }
 
-    /// Consumes a chat message from a player who has a `PendingChatInput` prompt active.
     pub fn handle_chat_input(&mut self, player_uuid: u128, raw_text: &str) -> Option<ChatInputResult> {
         let pending = self.pending_inputs.remove(&player_uuid)?;
         let trimmed = raw_text.trim();
@@ -3193,10 +3109,6 @@ impl GuiSessionManager {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Formatting helpers
-// ---------------------------------------------------------------------------
-
 pub fn format_amount(n: i64) -> String {
     let abs = n.unsigned_abs();
     let sign = if n < 0 { "-" } else { "" };
@@ -3252,10 +3164,6 @@ fn facing_label(f: Facing) -> &'static str {
     f.as_str()
 }
 
-// ---------------------------------------------------------------------------
-// Unit Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3280,12 +3188,10 @@ mod tests {
             Some("§b网络控制器".to_string()),
         );
 
-        // Substring on item_id / custom_item_id / Chinese display name
         assert!(engine.matches(&diamond, "diamond"));
         assert!(engine.matches(&diamond, "钻石"));
         assert!(engine.matches(&quantum, "quantum"));
 
-        // Full pinyin & initials matching
         assert!(engine.matches(&diamond, "zuanshi"));
         assert!(engine.matches(&diamond, "zs"));
         assert!(engine.matches(&quantum, "liangzicunchu"));
@@ -3293,7 +3199,6 @@ mod tests {
         assert!(engine.matches(&controller, "wlkzq"));
         assert!(engine.matches(&controller, "wangluokongzhiqi"));
 
-        // Disabled pinyin should not match pinyin strings
         let no_py = GridSearchEngine::new(false);
         assert!(!no_py.matches(&diamond, "zuanshi"));
         assert!(no_py.matches(&diamond, "钻石"));
@@ -3449,14 +3354,12 @@ mod tests {
         mgr.open_session(player, kind);
         mgr.set_rendered_view(player, view);
 
-        // Click item slot 0 with Right click => withdraw custom_amount (32)
         let action = mgr.handle_click(player, 0, ClickType::Right, false);
         assert!(matches!(
             action,
             GuiAction::WithdrawItem { amount: 32, .. }
         ));
 
-        // Click sort toggle (slot 47)
         let sort_action = mgr.handle_click(player, 47, ClickType::Left, false);
         assert_eq!(sort_action, GuiAction::RefreshView);
         if let GuiKind::NetworkGrid { sort, .. } = &mgr.get_session(player).unwrap().kind {
@@ -3465,12 +3368,10 @@ mod tests {
             panic!("expected NetworkGrid");
         }
 
-        // Click search filter (slot 46) => triggers PendingChatInput::GridSearch
         let filter_action = mgr.handle_click(player, 46, ClickType::Left, false);
         assert!(matches!(filter_action, GuiAction::PromptChatInput { .. }));
         assert!(mgr.has_pending_input(player));
 
-        // Player types "zs" in chat
         let res = mgr.handle_chat_input(player, "zs").unwrap();
         assert!(matches!(
             res,
@@ -3481,7 +3382,6 @@ mod tests {
         ));
         assert!(!mgr.has_pending_input(player));
 
-        // Guide book OP Shift+Left click gives item
         let guide = GuiKind::ExpansionGuide {
             category_index: 0,
             page: 0,
@@ -3533,7 +3433,6 @@ mod tests {
         assert!(!mgr.has_pending_chat_input(player));
         assert!(mgr.peek_pending_chat_input(player).is_none());
 
-        // EnhancedCraftingTable recipe shows workbench + /ntw craft hint in recipe & list views
         let catalog = GuideCatalog::default();
         let recipe_view = render_expansion_guide(
             &GuiKind::ExpansionGuide {

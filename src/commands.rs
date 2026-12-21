@@ -58,9 +58,6 @@ impl CommandFeedback for ServerFeedback<'_> {
     }
 }
 
-/// Custom Brigadier argument type for a player's home names.
-/// Registering it causes Horizon to send `minecraft:ask_server` in the client's command tree so
-/// typing `/home h` immediately requests and displays completions from the server.
 pub struct HomeNameArgument {
     cache: Arc<PositionCache>,
 }
@@ -97,7 +94,6 @@ impl CommandArgumentType for HomeNameArgument {
     }
 }
 
-/// Custom Brigadier argument type for public warp names (`ask_server`).
 pub struct WarpNameArgument {
     cache: Arc<PositionCache>,
 }
@@ -131,7 +127,6 @@ impl CommandArgumentType for WarpNameArgument {
     }
 }
 
-/// Custom Brigadier argument type for warps a player is allowed to manage (own warps, or all for OP).
 pub struct ManagedWarpNameArgument {
     cache: Arc<PositionCache>,
 }
@@ -169,7 +164,6 @@ impl CommandArgumentType for ManagedWarpNameArgument {
     }
 }
 
-/// Custom Brigadier argument type for shared Syncmatica placement IDs (`ask_server`).
 pub struct SyncmaticaIdArgument {
     syncmatica: Arc<SyncmaticaModule>,
 }
@@ -210,7 +204,6 @@ impl CommandArgumentType for SyncmaticaIdArgument {
     }
 }
 
-/// Registers Akai's server-suggested command argument types during `Hooks::register`.
 pub fn register_command_arguments(
     r: &mut dyn Registrar,
     cache: Arc<PositionCache>,
@@ -223,7 +216,6 @@ pub fn register_command_arguments(
 }
 
 pub fn register_node_commands(event: &mut RegisterNodeCommandsEvent<'_>, cfg: &AkaiConfig) {
-    // Suite admin commands are always registered so admins can inspect status and hot-reload.
     event.commands.extend([
         Command::op("akai status", 2).with_node(&ADMIN),
         Command::op("akai reload", 2).with_node(&RELOAD),
@@ -362,7 +354,6 @@ pub fn run_mod_command(
             None
         };
 
-        // Pre-resolve Syncmatica delete target before taking feedback sink so host stays unaliased.
         if let Some(ref target) = delete_target
             && has_admin_perm
             && cfg.syncmatica.enabled

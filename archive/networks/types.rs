@@ -6,10 +6,6 @@ use std::sync::{OnceLock, RwLock};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-// ---------------------------------------------------------------------------
-// Ultra-fast zero-dependency FxHash (rustc-hash algorithm) for internal hot maps
-// ---------------------------------------------------------------------------
-
 #[derive(Default, Clone)]
 pub struct FxHasher {
     hash: u64,
@@ -77,10 +73,6 @@ pub type FxBuildHasher = BuildHasherDefault<FxHasher>;
 pub type FxHashMap<K, V> = HashMap<K, V, FxBuildHasher>;
 pub type FxHashSet<K> = HashSet<K, FxBuildHasher>;
 
-// ---------------------------------------------------------------------------
-// Interned 2-byte `Copy` dimension key — makes `BlockCoord` 16 bytes & `Copy`!
-// ---------------------------------------------------------------------------
-
 const DIM_OVERWORLD: &str = "minecraft:overworld";
 const DIM_NETHER: &str = "minecraft:the_nether";
 const DIM_END: &str = "minecraft:the_end";
@@ -100,7 +92,6 @@ fn custom_dim_interner() -> &'static RwLock<CustomDimInterner> {
     })
 }
 
-/// Compact 2-byte interned dimension identifier (`Copy`, zero heap allocation on clone).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DimKey(u16);
 
@@ -252,7 +243,6 @@ impl rusqlite::ToSql for DimKey {
     }
 }
 
-/// Canonical 3D block coordinate scoped by interned dimension identifier (16 bytes, `Copy`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct BlockCoord {
     pub x: i32,
@@ -358,7 +348,6 @@ impl BlockCoord {
     }
 }
 
-/// 6-way block facing direction (matches Networks `NetworkDirectional` / `FacingPreset`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Facing {
@@ -445,12 +434,9 @@ impl Facing {
     }
 }
 
-/// All node types from `Networks` (`io.github.sefiraat.networks.network.NodeType`)
-/// and `NetworksExpansion` (including CellNet, Drawers, Chains, Assembly, Workbenches).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeType {
-    // Core Networks nodes
     Controller,
     Bridge,
     StorageMonitor,
@@ -473,7 +459,6 @@ pub enum NodeType {
     WirelessTransmitter,
     WirelessReceiver,
 
-    // NetworksExpansion nodes
     AdvancedGreedyBlock,
     AdvancedImport,
     AdvancedExport,
@@ -504,12 +489,10 @@ pub enum NodeType {
     SwitchingMonitor,
     SmartGrabber,
 
-    // Storage & Unit blocks
     QuantumStorage,
     NetworksDrawer,
     SimpleStorageChest,
 
-    // CellNet / Drive / EnderDrive
     CellDrive,
     EnderDrive,
     DriveMonitor,
@@ -517,17 +500,14 @@ pub enum NodeType {
     CellConverter,
     CellQuantumConverter,
 
-    // Chain Transport Framework
     ChainGrabber,
     ChainPusher,
     ChainTransceiver,
 
-    // Assembly Automation
     AssemblyDrive,
     AssemblyMonitor,
     AssemblyWorkshop,
 
-    // Utility / Workbenches / Misc
     NetworkCraftingTable,
     ExpansionWorkbench,
     QuantumWorkbench,
@@ -537,7 +517,6 @@ pub enum NodeType {
 }
 
 impl NodeType {
-    /// Returns true if this node counts against `NetworkRoot`'s max node limit.
     pub fn counts_as_network_node(self) -> bool {
         !matches!(
             self,
@@ -556,7 +535,6 @@ impl NodeType {
         )
     }
 
-    /// Returns true if this block propagates network connectivity to its 6 neighbors.
     pub fn propagates_network(self) -> bool {
         matches!(
             self,
@@ -634,9 +612,6 @@ impl NodeType {
     }
 }
 
-/// Canonical item identity used across QuantumStorage, Drawers, Cells, Grids, Crafters, and Transfers.
-/// Works seamlessly with both vanilla items (`minecraft:diamond`, etc.) and custom NetworksExpansion items
-/// tagged with `custom_item_id` (e.g. `NTW_CONTROLLER`).
 fn serialize_arc_str<S>(v: &std::sync::Arc<str>, s: S) -> Result<S::Ok, S::Error>
 where
     S: serde::Serializer,
@@ -657,22 +632,16 @@ where
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(from = "ItemKeyRaw")]
 pub struct ItemKey {
-    /// Vanilla Minecraft item identifier, e.g. `"minecraft:diamond"` (Arc-shared for O(1) clone).
     #[serde(serialize_with = "serialize_arc_str")]
     pub item_id: std::sync::Arc<str>,
-    /// Optional NetworksExpansion / Akai custom item ID stored in `custom_data`.
     #[serde(default, skip_serializing_if = "Option::is_none", serialize_with = "serialize_opt_arc_str")]
     pub custom_item_id: Option<std::sync::Arc<str>>,
-    /// Optional custom display name (plain or JSON text).
     #[serde(default, skip_serializing_if = "Option::is_none", serialize_with = "serialize_opt_arc_str")]
     pub display_name: Option<std::sync::Arc<str>>,
-    /// Optional lore lines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lore: Vec<String>,
-    /// Canonical serialized component/NBT bytes (excluding stack count).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nbt_bytes: Vec<u8>,
-    /// Deterministic precomputed 64-bit FNV-1a fingerprint for O(1) hashing & fast equality.
     #[serde(default)]
     pub fingerprint: u64,
 }
@@ -790,7 +759,6 @@ impl ItemKey {
         self
     }
 
-    /// Computes a deterministic 64-bit FNV-1a fingerprint (stable across Rust releases & platforms).
     pub fn recompute_fingerprint(&mut self) {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         h = fnv1a_update(h, self.item_id.as_bytes());
@@ -819,7 +787,6 @@ impl ItemKey {
         self.fingerprint = h;
     }
 
-    /// Returns true if `self` matches `other` under the requested `MatchOption`.
     #[inline]
     pub fn matches(&self, other: &Self, option: MatchOption) -> bool {
         match option {
@@ -839,7 +806,6 @@ impl ItemKey {
         }
     }
 
-    /// Human-readable short label for search & display.
     pub fn searchable_name(&self) -> String {
         if let Some(name) = &self.display_name {
             name.to_string()
@@ -853,7 +819,6 @@ impl ItemKey {
         }
     }
 
-    /// Standard vanilla max stack size approximation.
     pub fn max_stack_size(&self) -> i32 {
         let base = self
             .item_id
@@ -917,7 +882,6 @@ pub fn normalize_item_id(id: &str) -> String {
     }
 }
 
-/// An item type paired with an arbitrary `i64` quantity (supports Quantum Storage & Drawers).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredItemStack {
     pub key: ItemKey,
@@ -937,7 +901,6 @@ impl StoredItemStack {
     }
 }
 
-/// Item comparison strategy (mirrors `MatchOption` / `MatchMode` in NetworksExpansion).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum MatchOption {
@@ -959,7 +922,6 @@ impl MatchOption {
     }
 }
 
-/// Whitelist vs Blacklist filter mode (mirrors `FilterMode`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum FilterMode {
@@ -977,7 +939,6 @@ impl FilterMode {
     }
 }
 
-/// Storage access permission mode (mirrors `AccessMode`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AccessMode {
@@ -998,7 +959,6 @@ impl AccessMode {
     }
 }
 
-/// Grid display sort order (mirrors `GridCache.SortOrder`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SortOrder {
@@ -1020,7 +980,6 @@ impl SortOrder {
     }
 }
 
-/// Quick transfer click mode in NewStyle Grids (mirrors `QuickTransferMode`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum QuickTransferMode {
@@ -1032,7 +991,6 @@ pub enum QuickTransferMode {
     AllMatching,
 }
 
-/// Supported recipe workbench types (mirrors `CraftType`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum CraftType {
@@ -1052,7 +1010,6 @@ pub enum CraftType {
     Smeltery,
 }
 
-/// Chain transport distribution mode (mirrors `WorkMode`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkMode {
@@ -1062,7 +1019,6 @@ pub enum WorkMode {
     Balanced,
 }
 
-/// Transfer direction mode for point/line transfer machines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum TransferDirection {
@@ -1072,7 +1028,6 @@ pub enum TransferDirection {
     Both,
 }
 
-/// Request to withdraw items from a `NetworkRoot`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemRequest {
     pub key: ItemKey,
@@ -1096,14 +1051,12 @@ impl ItemRequest {
     }
 }
 
-/// Request from a Grid UI (includes player UUID & requested amount).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GridItemRequest {
     pub player_uuid: u128,
     pub request: ItemRequest,
 }
 
-/// Real-time item flow statistics for `ItemFlowViewer`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemFlowRecord {
     pub key: ItemKey,
@@ -1118,11 +1071,9 @@ impl ItemFlowRecord {
     }
 }
 
-/// Unified persisted state for any placed NetworksExpansion block.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NetworkMachineData {
     pub coord: BlockCoord,
-    /// Exact NetworksExpansion item ID (e.g. `"NTW_CONTROLLER"`, `"NTW_QUANTUM_STORAGE_1"`).
     pub item_id: String,
     pub node_type: NodeType,
     pub owner_uuid: Option<String>,

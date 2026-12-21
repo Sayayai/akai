@@ -447,12 +447,10 @@ mod tests {
             db.upsert_warp(alice, "market", &pos, Some("Main market"), Some(1), true, true, false).unwrap(),
             UpsertWarpResult::Created
         ));
-        // Limit reached for Alice (max = 1)
         assert!(matches!(
             db.upsert_warp(alice, "arena", &pos, None, Some(1), true, true, false).unwrap(),
             UpsertWarpResult::LimitReached { max: 1 }
         ));
-        // Bob cannot overwrite or delete Alice's warp without OP
         assert!(matches!(
             db.upsert_warp(bob, "market", &pos, None, Some(5), true, false, true).unwrap(),
             UpsertWarpResult::NotOwner
@@ -461,7 +459,6 @@ mod tests {
             db.delete_warp(bob, "market", false, true).unwrap(),
             DeleteWarpResult::NotOwner
         ));
-        // OP (can_delete_any = true) can delete Alice's warp
         assert!(matches!(
             db.delete_warp(bob, "market", true, true).unwrap(),
             DeleteWarpResult::Deleted

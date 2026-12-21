@@ -5,7 +5,6 @@ use super::types::{
     StoredItemStack, TransferDirection, WorkMode,
 };
 
-/// All 18+ Networks & NetworksExpansion tools.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolKind {
@@ -13,7 +12,6 @@ pub enum ToolKind {
     NetworkCrayon,
     NetworkConfigurator,
     NetworkWirelessConfigurator,
-    /// Tiers 1..=4 (1: 150 blocks, 2: 500 blocks, 3: same-dim unlimited, 4: cross-dim unlimited).
     NetworkRemote {
         tier: u8,
     },
@@ -102,7 +100,6 @@ impl ToolKind {
         }
     }
 
-    /// Returns `(max_range_blocks, allows_cross_dimension)` for `NetworkRemote`.
     pub fn remote_limits(tier: u8) -> (Option<i64>, bool) {
         match tier {
             1 => (Some(150), false),
@@ -112,10 +109,6 @@ impl ToolKind {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Persistent Tool State (stored in item `custom_data` as JSON)
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfiguratorClipboard {
@@ -183,10 +176,6 @@ impl Default for ToolData {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Interaction Context & Result
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetworkStatsSummary {
     pub controller: BlockCoord,
@@ -207,15 +196,10 @@ pub struct ToolInteractionContext {
     pub player_pos: BlockCoord,
     pub sneaking: bool,
     pub is_op: bool,
-    /// Target block coordinate if the player clicked a block.
     pub target_coord: Option<BlockCoord>,
-    /// Target machine state if the clicked block is a NetworksExpansion machine.
     pub target_machine: Option<NetworkMachineData>,
-    /// Summary of the network connected to `target_machine` (if any).
     pub network_stats: Option<NetworkStatsSummary>,
-    /// Optional item held in offhand or inside an item frame / container target.
     pub secondary_item: Option<StoredItemStack>,
-    /// Optional status string reported by the target machine (for `StatusViewer`).
     pub machine_status: Option<String>,
 }
 
@@ -348,10 +332,6 @@ impl ToolResult {
         self
     }
 }
-
-// ---------------------------------------------------------------------------
-// Unified Pure-Logic Tool Dispatcher
-// ---------------------------------------------------------------------------
 
 pub fn handle_tool_use(
     tool: ToolKind,
@@ -492,7 +472,6 @@ fn handle_wireless_configurator(
 }
 
 fn handle_remote(tier: u8, current_data: &ToolData, ctx: &ToolInteractionContext) -> ToolResult {
-    // Shift+Right-Click on a Grid binds the remote.
     if ctx.sneaking
         && let Some(machine) = &ctx.target_machine
         && matches!(
@@ -719,7 +698,6 @@ fn handle_item_mover(current_data: &ToolData, ctx: &ToolInteractionContext) -> T
         _ => None,
     };
 
-    // Shift+Right-Click extracts from target into ItemMover buffer (only when buffer is empty).
     if ctx.sneaking {
         if buffered.as_ref().is_some_and(|s| !s.is_empty()) {
             return ToolResult::err(ToolMessage::new("networks.tool.item_mover_full"));
@@ -741,7 +719,6 @@ fn handle_item_mover(current_data: &ToolData, ctx: &ToolInteractionContext) -> T
         });
     }
 
-    // Right-Click deposits buffered items into target.
     let Some(stack) = buffered.filter(|s| !s.is_empty()) else {
         return ToolResult::err(ToolMessage::new("networks.tool.item_mover_empty"));
     };
@@ -931,7 +908,6 @@ fn handle_container_filler(current_data: &ToolData, ctx: &ToolInteractionContext
 }
 
 fn handle_collect_rune(current_data: &ToolData, ctx: &ToolInteractionContext) -> ToolResult {
-    // Shift+Right-Click on a NetworkController binds the CollectRune.
     if ctx.sneaking
         && let Some(machine) = &ctx.target_machine
         && machine.node_type == NodeType::Controller
@@ -951,7 +927,6 @@ fn handle_collect_rune(current_data: &ToolData, ctx: &ToolInteractionContext) ->
         });
     }
 
-    // Otherwise toggle auto-collect enabled state if already bound.
     let ToolData::CollectRune {
         controller,
         enabled,
@@ -975,8 +950,6 @@ fn handle_collect_rune(current_data: &ToolData, ctx: &ToolInteractionContext) ->
     })
 }
 
-/// Pure helper checking whether a player's tool carrying `ToolData::CollectRune` should
-/// auto-collect mob/block drops into its bound controller.
 pub fn collect_rune_target(data: &ToolData) -> Option<&BlockCoord> {
     match data {
         ToolData::CollectRune {
@@ -986,10 +959,6 @@ pub fn collect_rune_target(data: &ToolData) -> Option<&BlockCoord> {
         _ => None,
     }
 }
-
-// ---------------------------------------------------------------------------
-// Unit Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -1068,18 +1037,15 @@ mod tests {
             controller_coord: Some(overworld(0, 64, 1)),
         };
 
-        // Tier 1 (max 150) fails at 200 blocks
         let far_ctx = ToolInteractionContext::new(1, overworld(200, 64, 0));
         let r1 = handle_tool_use(ToolKind::NetworkRemote { tier: 1 }, &binding, &far_ctx);
         assert!(!r1.success);
         assert_eq!(r1.messages[0].i18n_key, "networks.tool.remote_out_of_range");
 
-        // Tier 2 (max 500) succeeds at 200 blocks
         let r2 = handle_tool_use(ToolKind::NetworkRemote { tier: 2 }, &binding, &far_ctx);
         assert!(r2.success);
         assert!(matches!(r2.effects[0], ToolEffect::OpenRemoteGrid { .. }));
 
-        // Tier 3 (same-dim unlimited) succeeds at 50_000 blocks, fails in Nether
         let very_far = ToolInteractionContext::new(1, overworld(50_000, 64, 0));
         assert!(handle_tool_use(ToolKind::NetworkRemote { tier: 3 }, &binding, &very_far).success);
 
@@ -1092,14 +1058,12 @@ mod tests {
             "networks.tool.remote_wrong_dimension"
         );
 
-        // Tier 4 (cross-dim unlimited) succeeds in Nether
         let r4_nether = handle_tool_use(ToolKind::NetworkRemote { tier: 4 }, &binding, &nether_ctx);
         assert!(r4_nether.success);
     }
 
     #[test]
     fn wireless_chain_and_collect_rune_workflows() {
-        // Wireless binding
         let tx = NetworkMachineData::new(
             overworld(1, 64, 1),
             "NTW_WIRELESS_TRANSMITTER",
@@ -1125,7 +1089,6 @@ mod tests {
         assert!(res2.success);
         assert!(matches!(res2.effects[0], ToolEffect::BindWireless { .. }));
 
-        // CollectRune binding & toggle
         let ctrl =
             NetworkMachineData::new(overworld(10, 70, 10), "NTW_CONTROLLER", NodeType::Controller);
         let mut bind_ctx = ToolInteractionContext::new(42, overworld(10, 70, 11));
@@ -1136,7 +1099,6 @@ mod tests {
         let rune_data = bound.updated_tool_data.unwrap();
         assert_eq!(collect_rune_target(&rune_data), Some(&overworld(10, 70, 10)));
 
-        // Toggle off
         let toggle_ctx = ToolInteractionContext::new(42, overworld(10, 70, 11));
         let toggled = handle_tool_use(ToolKind::CollectRune, &rune_data, &toggle_ctx);
         assert!(toggled.success);

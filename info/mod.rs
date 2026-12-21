@@ -13,8 +13,6 @@ use tab_hud::{
     DimensionMobCaps, build_tab_footer, build_tab_header, compute_dimension_mobcaps, read_tps_mspt,
 };
 
-/// Dedicated server information display module (`info/`):
-/// pushes Carpet-style TPS, MSPT, and per-dimension mobcap telemetry into each player's Tab list.
 #[derive(Default)]
 pub struct InfoModule {
     tick_counter: AtomicU64,
@@ -66,7 +64,6 @@ impl InfoModule {
 
     pub fn on_tick_end(&self, host: &mut dyn ServerHost, cfg: &InfoConfig) {
         if !cfg.enabled {
-            // If previously enabled (e.g., disabled live via `/akai reload`), clear the Tab header/footer once.
             if self.was_enabled.swap(false, Ordering::Relaxed) {
                 let empty = Text::literal("");
                 for player in host.players().server_players() {

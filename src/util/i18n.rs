@@ -12,9 +12,7 @@ struct I18nState {
     lang_dir: Option<PathBuf>,
     zh_builtin: HashMap<String, String>,
     en_builtin: HashMap<String, String>,
-    /// Normalized language code -> flattened key/value overrides from `config/akai/lang/<lang>.toml`.
     overrides: HashMap<String, HashMap<String, String>>,
-    /// Online player UUID -> normalized client language code from `ClientInformationUpdatedEvent`.
     player_langs: HashMap<u128, String>,
 }
 
@@ -83,20 +81,17 @@ pub fn is_zh_code(lang: &str) -> bool {
             && (b.len() == 2 || b[2] == b'_' || b[2] == b'-'))
 }
 
-/// Records or updates a player's client language (e.g., `"zh_cn"`, `"en_us"`, `"zh_tw"`).
 pub fn set_player_language(uuid: u128, lang: &str) {
     let norm = normalize_lang_code(lang);
     let mut guard = state().write().unwrap_or_else(|e| e.into_inner());
     guard.player_langs.insert(uuid, norm);
 }
 
-/// Clears cached client language when a player disconnects.
 pub fn remove_player_language(uuid: u128) {
     let mut guard = state().write().unwrap_or_else(|e| e.into_inner());
     guard.player_langs.remove(&uuid);
 }
 
-/// Returns the player's known client language, falling back to `"zh_cn"` if unreported.
 pub fn player_language(uuid: u128) -> String {
     let guard = state().read().unwrap_or_else(|e| e.into_inner());
     guard
@@ -111,7 +106,6 @@ pub fn is_player_zh(uuid: u128) -> bool {
     is_zh_code(&lang)
 }
 
-/// Reloads all external override files from `<config_dir>/akai/lang/*.toml`.
 pub fn reload_overrides(config_path: &Path) {
     let lang_dir = config_path
         .parent()
@@ -159,18 +153,15 @@ fn load_all_overrides(lang_dir: &Path) -> HashMap<String, HashMap<String, String
     result
 }
 
-/// Looks up a localized string for the default/console language (`zh_cn`).
 pub fn get(key: &str) -> String {
     let guard = state().read().unwrap_or_else(|e| e.into_inner());
     lookup_locked(&guard, &guard.default_lang, key)
 }
 
-/// Looks up a localized string for the default/console language and replaces `{name}` placeholders.
 pub fn fmt(key: &str, args: &[(&str, &str)]) -> String {
     replace_args(get(key), args)
 }
 
-/// Looks up a localized string for a specific player based on their client language.
 pub fn get_for_player(uuid: u128, key: &str) -> String {
     let guard = state().read().unwrap_or_else(|e| e.into_inner());
     let lang = guard
@@ -181,12 +172,10 @@ pub fn get_for_player(uuid: u128, key: &str) -> String {
     lookup_locked(&guard, lang, key)
 }
 
-/// Looks up a localized string for a specific player and replaces `{name}` placeholders.
 pub fn fmt_for_player(uuid: u128, key: &str, args: &[(&str, &str)]) -> String {
     replace_args(get_for_player(uuid, key), args)
 }
 
-/// Looks up a localized string for a command source (player's client language or console default).
 pub fn get_for_source(source: &CommandSource, key: &str) -> String {
     match source {
         CommandSource::Player { player, .. } => get_for_player(player.uuid(), key),
@@ -194,24 +183,15 @@ pub fn get_for_source(source: &CommandSource, key: &str) -> String {
     }
 }
 
-/// Looks up a localized string for a command source and replaces `{name}` placeholders.
 pub fn fmt_for_source(source: &CommandSource, key: &str, args: &[(&str, &str)]) -> String {
     replace_args(get_for_source(source, key), args)
 }
 
-/// Looks up a localized string by key for an explicit language code.
-/// Resolution order:
-/// 1. `config/akai/lang/<norm_lang>.toml` override
-/// 2. `config/akai/lang/zh_cn.toml` override (if Chinese variant like `zh_tw`)
-/// 3. Built-in `zh_cn.toml` (if Chinese) or `en_us.toml` (otherwise)
-/// 4. Built-in `en_us.toml` fallback
-/// 5. Raw `key`
 pub fn get_for(lang: &str, key: &str) -> String {
     let guard = state().read().unwrap_or_else(|e| e.into_inner());
     lookup_locked(&guard, lang, key)
 }
 
-/// Looks up a localized string by key for an explicit language code and replaces `{name}` placeholders.
 pub fn fmt_for(lang: &str, key: &str, args: &[(&str, &str)]) -> String {
     replace_args(get_for(lang, key), args)
 }
@@ -323,7 +303,6 @@ mod tests {
         );
         assert_eq!(get_for_player(bob, "common.no_permission"), "No permission.");
 
-        // Live language switch
         set_player_language(bob, "zh_tw");
         assert!(is_player_zh(bob));
         assert_eq!(
@@ -364,7 +343,6 @@ mod tests {
         assert_eq!(get_for("zh_cn", "common.no_permission"), "自定义无权限");
         assert_eq!(get_for("en_us", "common.no_permission"), "Custom denied");
 
-        // Restore clean state
         std::fs::remove_dir_all(&tmp).ok();
         reload_overrides(&cfg_path);
     }

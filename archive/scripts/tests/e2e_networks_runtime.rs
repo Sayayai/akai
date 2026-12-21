@@ -1,9 +1,3 @@
-//! Module E2E: Full NetworksExpansion Runtime Test Suite
-//! - All 13+ machine GUIs (27/54 vanilla slots) render + click -> `apply_gui_action` roundtrips
-//! - `PendingChatInput` + `handle_player_chat_input` (English/Pinyin search, custom amount, Quantum limit, EnderDrive channel)
-//! - Live `tick_all_networks` multi-tick engine (cargo, line transfer, chain grabber/pusher, auto-crafter, power outlets, item flow & GC)
-//! - Full SQLite `flush_runtime_to_db` -> restart -> `hydrate_runtime_from_db` lossless roundtrip
-//! - `apply_all_tool_effects`, `build_targeted_storage_snapshot`, `build_inspected_network_stats`, and `apply_storage_command_mutation`
 
 use std::collections::HashSet;
 
@@ -92,10 +86,6 @@ fn build_test_recipes() -> RecipeRegistry {
     recipes
 }
 
-// ============================================================================
-// 1. All 13 Machine GUIs Render & Click Roundtrip
-// ============================================================================
-
 #[test]
 fn test_all_13_machine_guis_render_and_click_roundtrip() {
     let mut graph = NetworkGraph::new();
@@ -105,7 +95,6 @@ fn test_all_13_machine_guis_render_and_click_roundtrip() {
     let cfg = NetworksConfig::default();
     let player: u128 = 0xAA01;
 
-    // Backbone: Controller at (0,64,0) + Bridges along +X
     let ctrl = coord(0, 64, 0);
     graph.place_machine(NetworkMachineData::new(
         ctrl.clone(),
@@ -120,24 +109,20 @@ fn test_all_13_machine_guis_render_and_click_roundtrip() {
         ));
     }
 
-    // PowerNode attached to Controller
     let mut pnode = NetworkMachineData::new(coord(0, 65, 0), "NTW_POWER_NODE_1", NodeType::PowerNode);
     pnode.power_stored = 25_000;
     pnode.power_capacity = 50_000;
     graph.place_machine(pnode);
 
-    // 1) NetworkGrid
     let grid_coord = coord(1, 65, 0);
     let grid_machine = NetworkMachineData::new(grid_coord.clone(), "NTW_GRID", NodeType::Grid);
     graph.place_machine(grid_machine.clone());
 
-    // 2) NetworkCraftingGrid
     let craft_grid_coord = coord(2, 65, 0);
     let craft_grid_machine =
         NetworkMachineData::new(craft_grid_coord.clone(), "NTW_CRAFTING_GRID", NodeType::Grid);
     graph.place_machine(craft_grid_machine.clone());
 
-    // 3) QuantumStorage + StorageMonitor facing North (-Z)
     let q_mon_coord = coord(3, 64, -1);
     let mut q_mon =
         NetworkMachineData::new(q_mon_coord.clone(), "NTW_STORAGE_MONITOR", NodeType::StorageMonitor);
@@ -160,7 +145,6 @@ fn test_all_13_machine_guis_render_and_click_roundtrip() {
     );
     storage.quantum_storages.insert(quantum_coord.clone(), q_state);
 
-    // 4) NetworksDrawer + StorageMonitor facing North (-Z)
     let d_mon_coord = coord(4, 64, -1);
     let mut d_mon =
         NetworkMachineData::new(d_mon_coord.clone(), "NTW_STORAGE_MONITOR", NodeType::StorageMonitor);
@@ -179,7 +163,6 @@ fn test_all_13_machine_guis_render_and_click_roundtrip() {
     d_state.deposit(&ItemKey::vanilla("minecraft:emerald"), 16, MatchOption::Exact);
     storage.drawers.insert(drawer_coord.clone(), d_state);
 
-    // 5) CellDrive + CellState (and 7) CellBrowser)
     let cell_drive_coord = coord(5, 65, 0);
     let cell_drive_machine = NetworkMachineData::new(
         cell_drive_coord.clone(),
@@ -194,7 +177,6 @@ fn test_all_13_machine_guis_render_and_click_roundtrip() {
     assert!(cd_state.insert_cell("cell-rt-001"));
     storage.cell_drives.insert(cell_drive_coord.clone(), cd_state);
 
-    // 6) EnderDrive
     let ender_drive_coord = coord(6, 65, 0);
     let ender_drive_machine = NetworkMachineData::new(
         ender_drive_coord.clone(),
@@ -210,7 +192,6 @@ fn test_all_13_machine_guis_render_and_click_roundtrip() {
         .ender_channels
         .insert("alpha".to_string(), EnderChannelState::new("alpha"));
 
-    // 8) CargoMachine (Pusher + verify other interactive cargo NodeTypes map to CargoMachine)
     let cargo_coord = coord(7, 65, 0);
     let mut cargo_machine = NetworkMachineData::new(cargo_coord.clone(), "NTW_PUSHER", NodeType::Pusher);
     cargo_machine.facing = Facing::North;
@@ -239,7 +220,6 @@ fn test_all_13_machine_guis_render_and_click_roundtrip() {
         ));
     }
 
-    // 9) BlueprintEncoder
     let encoder_coord = coord(8, 65, 0);
     let mut encoder_machine = NetworkMachineData::new(
         encoder_coord.clone(),
@@ -249,7 +229,6 @@ fn test_all_13_machine_guis_render_and_click_roundtrip() {
     encoder_machine.template_items = vec![Some(ItemKey::vanilla("minecraft:oak_log"))];
     graph.place_machine(encoder_machine.clone());
 
-    // 10) AutoCrafter
     let crafter_coord = coord(1, 64, 1);
     let crafter_machine = NetworkMachineData::new(
         crafter_coord.clone(),
@@ -258,7 +237,6 @@ fn test_all_13_machine_guis_render_and_click_roundtrip() {
     );
     graph.place_machine(crafter_machine.clone());
 
-    // 11) AssemblyDrive
     let assembly_coord = coord(2, 64, 1);
     let mut assembly_machine = NetworkMachineData::new(
         assembly_coord.clone(),
@@ -279,7 +257,6 @@ fn test_all_13_machine_guis_render_and_click_roundtrip() {
     assembly_machine.extra = serde_json::json!({ "assembly_drive": asm_drive });
     graph.place_machine(assembly_machine.clone());
 
-    // 12) FlowViewer
     let flow_coord = coord(3, 64, 1);
     let flow_machine = NetworkMachineData::new(
         flow_coord.clone(),
@@ -291,10 +268,8 @@ fn test_all_13_machine_guis_render_and_click_roundtrip() {
         .flow_tracker
         .record_in(&ctrl, ItemKey::vanilla("minecraft:oak_log"), 128, 1_000);
 
-    // 13) ExpansionGuide (fallback for Controller / Bridge)
     let ctrl_machine = graph.get_machine(&ctrl).unwrap().clone();
 
-    // Workbenches must return None (handled by workbench_gui)
     for wb in [
         NodeType::ExpansionWorkbench,
         NodeType::QuantumWorkbench,
@@ -304,10 +279,8 @@ fn test_all_13_machine_guis_render_and_click_roundtrip() {
         assert!(gui_kind_for_machine(&graph, &m).is_none());
     }
 
-    // Discover topology so controller_for_node works for every machine
     assert!(graph.get_or_discover_root(&ctrl).is_some());
 
-    // --- GUI 1: NetworkGrid render + withdraw + deposit ---
     let grid_kind = gui_kind_for_machine(&graph, &grid_machine).expect("Grid GUI");
     assert!(matches!(grid_kind, GuiKind::NetworkGrid { .. }));
     gui_mgr.open_session(player, grid_kind.clone());
@@ -343,7 +316,6 @@ fn test_all_13_machine_guis_render_and_click_roundtrip() {
     );
     assert_eq!(deposit_fx.deposit_all_to_controller, Some(ctrl.clone()));
 
-    // --- GUI 2: NetworkCraftingGrid render + craft ---
     let mut craft_kind = gui_kind_for_machine(&graph, &craft_grid_machine).expect("CraftingGrid");
     if let GuiKind::NetworkCraftingGrid { grid_slots, .. } = &mut craft_kind {
         grid_slots[0] = Some(ItemKey::vanilla("minecraft:oak_log"));
@@ -374,7 +346,6 @@ fn test_all_13_machine_guis_render_and_click_roundtrip() {
     );
     assert_eq!(storage.quantum_storages[&quantum_coord].amount, logs_before - 1);
 
-    // --- GUI 3: QuantumStorage render + lock / void / deposit / withdraw ---
     let q_kind = gui_kind_for_machine(&graph, &quantum_machine).expect("QuantumStorage GUI");
     assert!(matches!(q_kind, GuiKind::QuantumStorage { .. }));
     gui_mgr.open_session(player, q_kind.clone());
@@ -411,7 +382,6 @@ fn test_all_13_machine_guis_render_and_click_roundtrip() {
     );
     assert_eq!(storage.quantum_storages[&quantum_coord].amount, q_before - 64);
 
-    // --- GUI 4: NetworksDrawer render + lock / void / withdraw ---
     let d_kind = gui_kind_for_machine(&graph, &drawer_machine).expect("Drawer GUI");
     assert!(matches!(d_kind, GuiKind::NetworksDrawer { .. }));
     gui_mgr.open_session(player, d_kind.clone());
@@ -436,7 +406,6 @@ fn test_all_13_machine_guis_render_and_click_roundtrip() {
     assert_eq!(d_wd_fx.give_items[0].1, 1);
     assert!(d_wd_fx.dirty_drawers.contains(&drawer_coord));
 
-    // --- GUI 5 & 7: CellDrive -> click CellSlot -> OpenCellBrowser -> CellBrowser ---
     let cd_kind = gui_kind_for_machine(&graph, &cell_drive_machine).expect("CellDrive GUI");
     assert!(matches!(cd_kind, GuiKind::CellDrive { .. }));
     gui_mgr.open_session(player, cd_kind.clone());
@@ -469,7 +438,6 @@ fn test_all_13_machine_guis_render_and_click_roundtrip() {
         render_gui_kind(&browser_kind, &mut graph, &storage, &recipes, &cfg, false, true);
     assert_vanilla_chest_view(&browser_view, "CellBrowser");
 
-    // --- GUI 6: EnderDrive ---
     let ed_kind = gui_kind_for_machine(&graph, &ender_drive_machine).expect("EnderDrive GUI");
     assert!(matches!(ed_kind, GuiKind::EnderDrive { .. }));
     gui_mgr.open_session(player, ed_kind.clone());
@@ -477,7 +445,6 @@ fn test_all_13_machine_guis_render_and_click_roundtrip() {
     assert_vanilla_chest_view(&ed_view, "EnderDrive");
     let _ = find_slot_by_tag(&ed_view, |t| matches!(t, SlotTag::EnderChannel));
 
-    // --- GUI 8: CargoMachine render + facing / filter / match / direction ---
     let cargo_kind = gui_kind_for_machine(&graph, &cargo_machine).expect("CargoMachine GUI");
     assert!(matches!(cargo_kind, GuiKind::CargoMachine { .. }));
     gui_mgr.open_session(player, cargo_kind.clone());
@@ -510,7 +477,6 @@ fn test_all_13_machine_guis_render_and_click_roundtrip() {
     let _ = apply_gui_action(player, act, &mut graph, &mut storage, &recipes, &mut gui_mgr, true);
     assert_ne!(graph.get_machine(&cargo_coord).unwrap().transport_mode, old_dir);
 
-    // --- GUI 9: BlueprintEncoder render + encode ---
     let enc_kind = gui_kind_for_machine(&graph, &encoder_machine).expect("BlueprintEncoder GUI");
     assert!(matches!(enc_kind, GuiKind::BlueprintEncoder { .. }));
     gui_mgr.open_session(player, enc_kind.clone());
@@ -535,7 +501,6 @@ fn test_all_13_machine_guis_render_and_click_roundtrip() {
             .is_some()
     );
 
-    // --- GUI 10: AutoCrafter ---
     let ac_kind = gui_kind_for_machine(&graph, &crafter_machine).expect("AutoCrafter GUI");
     assert!(matches!(ac_kind, GuiKind::AutoCrafter { .. }));
     gui_mgr.open_session(player, ac_kind.clone());
@@ -553,7 +518,6 @@ fn test_all_13_machine_guis_render_and_click_roundtrip() {
     );
     assert_eq!(ac_fx.reopen_kind, Some(ac_kind));
 
-    // --- GUI 11: AssemblyDrive ---
     let asm_kind = gui_kind_for_machine(&graph, &assembly_machine).expect("AssemblyDrive GUI");
     assert!(matches!(asm_kind, GuiKind::AssemblyDrive { .. }));
     gui_mgr.open_session(player, asm_kind.clone());
@@ -570,7 +534,6 @@ fn test_all_13_machine_guis_render_and_click_roundtrip() {
     );
     assert_eq!(asm_fx.reopen_kind, Some(asm_kind));
 
-    // --- GUI 12: ItemFlowViewer ---
     let flow_kind = gui_kind_for_machine(&graph, &flow_machine).expect("ItemFlowViewer GUI");
     assert!(matches!(flow_kind, GuiKind::ItemFlowViewer { .. }));
     gui_mgr.open_session(player, flow_kind.clone());
@@ -587,14 +550,12 @@ fn test_all_13_machine_guis_render_and_click_roundtrip() {
     );
     assert_eq!(flow_fx.reopen_kind, Some(flow_kind));
 
-    // --- GUI 13: ExpansionGuide ---
     let guide_kind = gui_kind_for_machine(&graph, &ctrl_machine).expect("ExpansionGuide GUI");
     assert!(matches!(guide_kind, GuiKind::ExpansionGuide { .. }));
     gui_mgr.open_session(player, guide_kind.clone());
     let guide_view = render_gui_kind(&guide_kind, &mut graph, &storage, &recipes, &cfg, true, true);
     assert_vanilla_chest_view(&guide_view, "ExpansionGuide");
 
-    // OP GiveGuideItem grants the item; non-OP gets nothing
     let op_give = apply_gui_action(
         player,
         GuiAction::GiveGuideItem {
@@ -637,10 +598,6 @@ fn test_all_13_machine_guis_render_and_click_roundtrip() {
     assert!(gui_mgr.get_session(player).is_none());
 }
 
-// ============================================================================
-// 2. Chat Input Interception: English & Pinyin Search, Custom Amount, Quantum Limit, Ender Channel
-// ============================================================================
-
 #[test]
 fn test_chat_input_interception_search_pinyin_amount_limit_channel() {
     let mut graph = NetworkGraph::new();
@@ -658,7 +615,6 @@ fn test_chat_input_interception_search_pinyin_amount_limit_channel() {
         NodeType::Controller,
     ));
 
-    // Monitor + Drawer with Chinese-named Diamond ("钻石") and Iron Ingot ("铁锭")
     let mon_coord = coord(1, 64, 0);
     let mut mon = NetworkMachineData::new(
         mon_coord.clone(),
@@ -681,7 +637,6 @@ fn test_chat_input_interception_search_pinyin_amount_limit_channel() {
     drawer.deposit(&iron_en, 48, MatchOption::Exact);
     storage.drawers.insert(drawer_coord, drawer);
 
-    // Advanced QuantumStorage with custom max limit support
     let quantum_coord = coord(0, 64, 2);
     graph.place_machine(NetworkMachineData::new(
         quantum_coord.clone(),
@@ -692,7 +647,6 @@ fn test_chat_input_interception_search_pinyin_amount_limit_channel() {
     q_state.deposit(&ItemKey::vanilla("minecraft:stone"), 100, MatchOption::Exact, true);
     storage.quantum_storages.insert(quantum_coord.clone(), q_state);
 
-    // EnderDrive
     let ender_coord = coord(0, 65, 0);
     graph.place_machine(NetworkMachineData::new(
         ender_coord.clone(),
@@ -706,10 +660,8 @@ fn test_chat_input_interception_search_pinyin_amount_limit_channel() {
 
     assert!(graph.get_or_discover_root(&ctrl).is_some());
 
-    // Without pending input, chat is NOT intercepted
     assert!(handle_player_chat_input(player, "hello", &mut graph, &mut storage, &mut gui_mgr).is_none());
 
-    // (A) English search filter in NetworkGrid
     let grid_kind = GuiKind::NetworkGrid {
         controller: ctrl.clone(),
         page: 0,
@@ -754,7 +706,6 @@ fn test_chat_input_interception_search_pinyin_amount_limit_channel() {
     assert_eq!(en_items.len(), 1);
     assert_eq!(en_items[0].item_id.as_ref(), "minecraft:iron_ingot");
 
-    // (B) Pinyin initials search filter ("zs" -> "钻石")
     gui_mgr.open_session(player, reopened_en.clone());
     gui_mgr.set_rendered_view(player, en_view.clone());
     let search_slot2 = find_slot_by_tag(&en_view, |t| matches!(t, SlotTag::SearchFilter));
@@ -774,7 +725,6 @@ fn test_chat_input_interception_search_pinyin_amount_limit_channel() {
     assert_eq!(py_items.len(), 1);
     assert_eq!(py_items[0].item_id.as_ref(), "minecraft:diamond");
 
-    // (C) Custom withdraw amount in NetworkGrid
     gui_mgr.open_session(player, reopened_py.clone());
     gui_mgr.set_rendered_view(player, py_view.clone());
     let amt_slot = find_slot_by_tag(&py_view, |t| matches!(t, SlotTag::CustomAmount));
@@ -794,7 +744,6 @@ fn test_chat_input_interception_search_pinyin_amount_limit_channel() {
         GuiKind::NetworkGrid { custom_amount: 32, .. }
     ));
 
-    // (D) Quantum Storage custom limit via chat
     let q_kind = GuiKind::QuantumStorage {
         coord: quantum_coord.clone(),
     };
@@ -817,7 +766,6 @@ fn test_chat_input_interception_search_pinyin_amount_limit_channel() {
     assert_eq!(storage.quantum_storages[&quantum_coord].limit, 5000);
     assert!(dirty_q.contains(&quantum_coord));
 
-    // (E) EnderDrive channel rename via chat
     let ed_kind = GuiKind::EnderDrive {
         coord: ender_coord.clone(),
     };
@@ -854,10 +802,6 @@ fn test_chat_input_interception_search_pinyin_amount_limit_channel() {
     );
 }
 
-// ============================================================================
-// 3. Live Tick Engine: Cargo, Chain, AutoCrafter, Power, and Flow + GC
-// ============================================================================
-
 #[test]
 fn test_live_tick_engine_cargo_chain_autocraft_power_and_flow() {
     let mut graph = NetworkGraph::new();
@@ -868,7 +812,6 @@ fn test_live_tick_engine_cargo_chain_autocraft_power_and_flow() {
     cfg.record_gc_deadline_ms = 5_000;
     cfg.record_gc_threshold = 1_000;
 
-    // Backbone: Controller at (0,64,0) + Bridges at (1..=6, 64, 0)
     let ctrl = coord(0, 64, 0);
     graph.place_machine(NetworkMachineData::new(
         ctrl.clone(),
@@ -883,7 +826,6 @@ fn test_live_tick_engine_cargo_chain_autocraft_power_and_flow() {
         ));
     }
 
-    // PowerNode (50_000 / 100_000) + PowerOutlet facing Up into a non-network machine buffer
     let mut pnode = NetworkMachineData::new(coord(0, 65, 0), "NTW_POWER_NODE_1", NodeType::PowerNode);
     pnode.power_stored = 50_000;
     pnode.power_capacity = 100_000;
@@ -903,7 +845,6 @@ fn test_live_tick_engine_cargo_chain_autocraft_power_and_flow() {
     power_sink.power_capacity = 10_000;
     graph.place_machine(power_sink);
 
-    // Storage 1: QuantumStorage holding oak_log x 64 (for AutoCrafter)
     let mut mon1 = NetworkMachineData::new(coord(2, 64, -1), "NTW_STORAGE_MONITOR", NodeType::StorageMonitor);
     mon1.facing = Facing::North;
     graph.place_machine(mon1);
@@ -917,7 +858,6 @@ fn test_live_tick_engine_cargo_chain_autocraft_power_and_flow() {
     qs_logs.deposit(&ItemKey::vanilla("minecraft:oak_log"), 64, MatchOption::Exact, true);
     storage.quantum_storages.insert(q_logs.clone(), qs_logs);
 
-    // Storage 2: Drawer (multi-item ReadWrite storage for planks, iron, gold, cobble)
     let mut mon2 = NetworkMachineData::new(coord(3, 64, -1), "NTW_STORAGE_MONITOR", NodeType::StorageMonitor);
     mon2.facing = Facing::North;
     graph.place_machine(mon2);
@@ -931,7 +871,6 @@ fn test_live_tick_engine_cargo_chain_autocraft_power_and_flow() {
     drawer.deposit(&ItemKey::vanilla("minecraft:cobblestone"), 1024, MatchOption::Exact);
     storage.drawers.insert(drawer_coord.clone(), drawer);
 
-    // Import machine at (2, 65, 0) with iron_ingot x 16 in its internal buffer
     let import_coord = coord(2, 65, 0);
     graph.place_machine(NetworkMachineData::new(
         import_coord.clone(),
@@ -946,14 +885,12 @@ fn test_live_tick_engine_cargo_chain_autocraft_power_and_flow() {
         ))],
     );
 
-    // Export machine at (3, 65, 0) exporting cobblestone into its internal output buffer
     let export_coord = coord(3, 65, 0);
     let mut export_m = NetworkMachineData::new(export_coord.clone(), "NTW_EXPORT", NodeType::Export);
     export_m.template_items = vec![Some(ItemKey::vanilla("minecraft:cobblestone"))];
     graph.place_machine(export_m);
     world_invs.machine_buffers.insert(export_coord.clone(), vec![None]);
 
-    // LineTransfer at (6, 65, 0) facing East (+X) pushing cobblestone to container at (8, 65, 0)
     let line_coord = coord(6, 65, 0);
     let mut line_m =
         NetworkMachineData::new(line_coord.clone(), "NTW_LINE_TRANSFER", NodeType::LineTransfer);
@@ -966,7 +903,6 @@ fn test_live_tick_engine_cargo_chain_autocraft_power_and_flow() {
     let line_chest = coord(8, 65, 0);
     world_invs.insert_container(line_chest.clone(), Vec::new());
 
-    // ChainGrabber at (4, 65, 0) bound to container at (4, 65, 3) holding gold_ingot x 32
     let chain_src = coord(4, 65, 3);
     world_invs.insert_container(
         chain_src.clone(),
@@ -981,7 +917,6 @@ fn test_live_tick_engine_cargo_chain_autocraft_power_and_flow() {
     cg.extra = serde_json::json!({ "bound_targets": [chain_src] });
     graph.place_machine(cg);
 
-    // ChainPusher at (5, 65, 0) bound to empty container at (5, 65, 3) pushing cobblestone
     let chain_dst = coord(5, 65, 3);
     world_invs.insert_container(chain_dst.clone(), Vec::new());
     let mut cp =
@@ -991,14 +926,12 @@ fn test_live_tick_engine_cargo_chain_autocraft_power_and_flow() {
     cp.extra = serde_json::json!({ "bound_targets": [chain_dst] });
     graph.place_machine(cp);
 
-    // AutoCrafter at (4, 64, 1) crafting test:oak_planks
     let mut crafter =
         NetworkMachineData::new(coord(4, 64, 1), "NTW_AUTO_CRAFTER", NodeType::Crafter);
     crafter.power_rate = 100;
     crafter.extra = serde_json::json!({ "recipe_id": "test:oak_planks" });
     graph.place_machine(crafter);
 
-    // Run 4 live ticks
     let mut total_cargo = 0usize;
     let mut total_chain = 0usize;
     let mut total_crafts = 0usize;
@@ -1029,7 +962,6 @@ fn test_live_tick_engine_cargo_chain_autocraft_power_and_flow() {
     assert!(total_chain > 0, "expected ChainGrabber/ChainPusher moves");
     assert!(total_crafts > 0, "expected AutoCrafter to complete crafts");
 
-    // Verify concrete item results
     let drawer_after = &storage.drawers[&drawer_coord];
     assert!(
         drawer_after.count_of(&ItemKey::vanilla("minecraft:iron_ingot"), MatchOption::Exact) > 0,
@@ -1056,11 +988,9 @@ fn test_live_tick_engine_cargo_chain_autocraft_power_and_flow() {
         "LineTransfer should have pushed cobblestone into line_chest"
     );
 
-    // Verify ItemFlowTracker recorded live traffic
     let flows = graph.flow_tracker.get_flows(&ctrl);
     assert!(!flows.is_empty(), "ItemFlowTracker must record network flows");
 
-    // Advance time well past deadline (and remove machines so no fresh flow is written during GC tick)
     let mut gc_graph = NetworkGraph::new();
     gc_graph.flow_tracker = graph.flow_tracker.clone();
     let gc_report = tick_all_networks(
@@ -1078,17 +1008,12 @@ fn test_live_tick_engine_cargo_chain_autocraft_power_and_flow() {
     assert!(gc_graph.flow_tracker.get_flows(&ctrl).is_empty());
 }
 
-// ============================================================================
-// 4. Full SQLite Flush & Hydrate Across Restart (100% Lossless Recovery)
-// ============================================================================
-
 #[test]
 fn test_full_sqlite_hydrate_and_flush_across_restart() {
     let db = NetworksDatabase::open_in_memory().expect("in-memory SQLite DB");
     let mut graph = NetworkGraph::new();
     let mut storage = StorageRegistry::new();
 
-    // Blocks (Controller, Wireless TX/RX, Quantum, Drawer, CellDrive, EnderDrive, Cargo Pusher)
     let ctrl = coord(0, 64, 0);
     let tx = coord(1, 64, 0);
     let rx = coord(50, 70, 50);
@@ -1115,17 +1040,14 @@ fn test_full_sqlite_hydrate_and_flush_across_restart() {
     pusher.extra = serde_json::json!({ "custom_note": "persist-ok" });
     graph.place_machine(pusher);
 
-    // Wireless link
     graph.set_wireless_link(tx.clone(), rx.clone());
 
-    // Quantum storage
     let mut qs = QuantumStorageState::new(12_345, true);
     qs.deposit(&ItemKey::vanilla("minecraft:netherite_ingot"), 777, MatchOption::Exact, true);
     qs.set_locked(true);
     qs.toggle_void_excess();
     storage.quantum_storages.insert(q_coord.clone(), qs);
 
-    // Drawer
     let mut drawer = DrawerState::new(StorageUnitType::Advanced);
     drawer.deposit(&ItemKey::vanilla("minecraft:emerald"), 256, MatchOption::Exact);
     drawer.deposit(&ItemKey::vanilla("minecraft:gold_ingot"), 512, MatchOption::Exact);
@@ -1133,7 +1055,6 @@ fn test_full_sqlite_hydrate_and_flush_across_restart() {
     drawer.void_excess = true;
     storage.drawers.insert(d_coord.clone(), drawer);
 
-    // Cells
     let mut cell1 = CellState::new("cell-persist-1", CellTier::T4);
     cell1.upgrade_max_types(2, 64);
     cell1.void_excess = true;
@@ -1145,13 +1066,11 @@ fn test_full_sqlite_hydrate_and_flush_across_restart() {
     cell2.deposit(&ItemKey::vanilla("minecraft:ender_pearl"), 64, MatchOption::Exact);
     storage.cells.insert("cell-ender-2".to_string(), cell2);
 
-    // CellDrive
     let mut cd = CellDriveState::new(Some("uuid-owner-cd".to_string()));
     cd.whitelist.push("uuid-friend-1".to_string());
     assert!(cd.insert_cell("cell-persist-1"));
     storage.cell_drives.insert(cd_coord.clone(), cd);
 
-    // EnderDrive + EnderChannel
     let mut ed = EnderDriveState::new(Some("shared-vault".to_string()), Some("uuid-owner-ed".to_string()));
     ed.whitelist.push("uuid-friend-2".to_string());
     storage.ender_drives.insert(ed_coord.clone(), ed);
@@ -1160,11 +1079,9 @@ fn test_full_sqlite_hydrate_and_flush_across_restart() {
     assert!(ech.insert_cell("cell-ender-2"));
     storage.ender_channels.insert("shared-vault".to_string(), ech);
 
-    // Flush to SQLite
     let written = flush_runtime_to_db(&db, &graph, &storage).expect("flush_runtime_to_db");
     assert!(written >= 14, "expected all runtime entities flushed, wrote {written}");
 
-    // Simulate server restart: fresh empty graph & storage
     let mut graph2 = NetworkGraph::new();
     let mut storage2 = StorageRegistry::new();
     let stats = hydrate_runtime_from_db(&db, &mut graph2, &mut storage2).expect("hydrate_runtime_from_db");
@@ -1177,7 +1094,6 @@ fn test_full_sqlite_hydrate_and_flush_across_restart() {
     assert_eq!(stats.cell_drives, 1);
     assert_eq!(stats.ender_drives, 1);
 
-    // Verify lossless recovery across every entity
     let p2 = graph2.get_machine(&pusher_coord).expect("recovered pusher");
     assert_eq!(p2.facing, Facing::South);
     assert_eq!(p2.filter_mode, FilterMode::Blacklist);
@@ -1223,10 +1139,6 @@ fn test_full_sqlite_hydrate_and_flush_across_restart() {
     assert_eq!(ech2.cell_uuids, vec!["cell-ender-2".to_string()]);
 }
 
-// ============================================================================
-// 5. All Tool Effects & Storage Command Mutations
-// ============================================================================
-
 #[test]
 fn test_all_tool_effects_and_storage_commands() {
     let mut graph = NetworkGraph::new();
@@ -1236,7 +1148,6 @@ fn test_all_tool_effects_and_storage_commands() {
     let cfg = NetworksConfig::default();
     let player: u128 = 0xCC03;
 
-    // Network setup
     let ctrl = coord(0, 64, 0);
     graph.place_machine(NetworkMachineData::new(ctrl.clone(), "NTW_CONTROLLER", NodeType::Controller));
 
@@ -1279,11 +1190,9 @@ fn test_all_tool_effects_and_storage_commands() {
     let ender_coord = coord(1, 65, 0);
     graph.place_machine(NetworkMachineData::new(ender_coord.clone(), "NTW_ENDER_DRIVE", NodeType::EnderDrive));
 
-    // Target empty quantum storage for FillContainerFromNetwork & PasteItemFrameTemplate
     let q2_coord = coord(10, 64, 10);
     storage.quantum_storages.insert(q2_coord.clone(), QuantumStorageState::new(500, false));
 
-    // (1) NetworkCrayon via handle_tool_use -> ToggleParticleHighlight
     let stats_before = build_inspected_network_stats(&grid_coord, &mut graph, &storage, &crayon_controllers, &cfg)
         .expect("inspected network stats");
     assert!(!stats_before.highlight_enabled);
@@ -1307,7 +1216,6 @@ fn test_all_tool_effects_and_storage_commands() {
     );
     assert!(crayon_controllers.contains(&ctrl));
 
-    // (2) NetworkWirelessConfigurator -> BindWireless
     let mut tx_ctx = ToolInteractionContext::new(player, tx_coord.clone());
     tx_ctx.sneaking = true;
     tx_ctx.target_coord = Some(tx_coord.clone());
@@ -1331,7 +1239,6 @@ fn test_all_tool_effects_and_storage_commands() {
     assert!(bind_out.dirty_blocks.contains(&tx_coord));
     assert!(bind_out.dirty_blocks.contains(&rx_coord));
 
-    // (3) NetworkRemote (tier 4) -> OpenRemoteGrid
     let mut bind_remote_ctx = ToolInteractionContext::new(player, grid_coord.clone());
     bind_remote_ctx.sneaking = true;
     bind_remote_ctx.target_coord = Some(grid_coord.clone());
@@ -1351,9 +1258,6 @@ fn test_all_tool_effects_and_storage_commands() {
     );
     assert!(matches!(r_out.open_gui, Some(GuiKind::NetworkGrid { .. })));
 
-    // (4) Direct batch of ToolEffects covering remaining variants:
-    // UpdateMachine, PasteItemFrameTemplate, BindChainTargets, SetEnderDriveChannel,
-    // BindCollectRune, DepositToStorage, ExtractFromStorage, FillContainerFromNetwork
     let mut updated_pusher = graph.get_machine(&pusher_coord).unwrap().clone();
     updated_pusher.facing = Facing::East;
     let effect_batch = ToolResult {
@@ -1427,13 +1331,11 @@ fn test_all_tool_effects_and_storage_commands() {
             .and_then(|v| v.as_bool()),
         Some(true)
     );
-    // q1 started at 200 -> +100 = 300 -> -40 = 260 -> FillContainerFromNetwork(-60) = 200
     assert_eq!(storage.quantum_storages[&q1_coord].amount, 200);
     assert_eq!(storage.quantum_storages[&q2_coord].amount, 60);
     assert!(batch_out.dirty_quantums.contains(&q1_coord));
     assert!(batch_out.dirty_quantums.contains(&q2_coord));
 
-    // (5) Storage command snapshots & mutations: add / reduce on QuantumStorage & Drawer
     let q_snap = build_targeted_storage_snapshot(&q1_coord, &storage).expect("quantum snapshot");
     assert_eq!(q_snap.amount, 200);
     assert_eq!(apply_storage_command_mutation(&q1_coord, 150, &mut storage), Some((200, 350)));
@@ -1447,7 +1349,6 @@ fn test_all_tool_effects_and_storage_commands() {
 
     assert_eq!(apply_storage_command_mutation(&ctrl, 10, &mut storage), None);
 
-    // (6) NetworkRake -> HarvestNetworkBlock
     let mut rake_ctx = ToolInteractionContext::new(player, q1_coord.clone());
     rake_ctx.target_coord = Some(q1_coord.clone());
     rake_ctx.target_machine = graph.get_machine(&q1_coord).cloned();

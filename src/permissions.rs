@@ -18,11 +18,9 @@ fn int_node(name: &str) -> PermissionNode {
 pub static ADMIN: LazyLock<PermissionNode> = LazyLock::new(|| bool_node("akai.admin"));
 pub static RELOAD: LazyLock<PermissionNode> = LazyLock::new(|| bool_node("akai.reload"));
 
-// Module 1: QuickShulker
 pub static QUICKSHULKER_USE: LazyLock<PermissionNode> =
     LazyLock::new(|| bool_node("akai.quickshulker.use"));
 
-// Module 2: QuickVillager
 pub static QUICKVILLAGER_PICKUP: LazyLock<PermissionNode> =
     LazyLock::new(|| bool_node("akai.quickvillager.pickup"));
 pub static QUICKVILLAGER_PLACE: LazyLock<PermissionNode> =
@@ -30,7 +28,6 @@ pub static QUICKVILLAGER_PLACE: LazyLock<PermissionNode> =
 pub static QUICKVILLAGER_BYPASS_COOLDOWN: LazyLock<PermissionNode> =
     LazyLock::new(|| bool_node("akai.quickvillager.bypass_cooldown"));
 
-// Module 3: TPA / Home / Warp / RTP / Back
 pub static TPA_USE: LazyLock<PermissionNode> = LazyLock::new(|| bool_node("akai.tpa.use"));
 pub static TPAHERE_USE: LazyLock<PermissionNode> = LazyLock::new(|| bool_node("akai.tpahere.use"));
 pub static TPACCEPT_USE: LazyLock<PermissionNode> =
@@ -95,7 +92,6 @@ pub static BYPASS_CD_HOME: LazyLock<PermissionNode> =
 pub static BYPASS_CD_WARP: LazyLock<PermissionNode> =
     LazyLock::new(|| bool_node("akai.bypass.cooldown.warp"));
 
-// Module 4: Servux
 pub static SERVUX_STRUCTURES: LazyLock<PermissionNode> =
     LazyLock::new(|| bool_node("akai.servux.structures"));
 pub static SERVUX_ENTITIES: LazyLock<PermissionNode> =
@@ -118,7 +114,6 @@ pub static SERVUX_LITEMATICS_PASTE: LazyLock<PermissionNode> =
 pub static SERVUX_TWEAKS: LazyLock<PermissionNode> =
     LazyLock::new(|| bool_node("akai.servux.tweaks"));
 
-// Module 5: Syncmatica
 pub static SYNCMATICA_UPLOAD: LazyLock<PermissionNode> =
     LazyLock::new(|| bool_node("akai.syncmatica.upload"));
 pub static SYNCMATICA_DELETE_ANY: LazyLock<PermissionNode> =
@@ -266,7 +261,6 @@ pub fn gather_nodes(nodes: &mut dyn PermissionNodes, cfg: &AkaiConfig) {
     }
 }
 
-/// Fail-closed Boolean permission check via Horizon's permission service.
 pub fn has_perm(host: &mut dyn ServerHost, player: PlayerRef, node: &PermissionNode) -> bool {
     player.permission_bool(host, node).unwrap_or(false)
 }

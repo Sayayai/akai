@@ -1,4 +1,3 @@
-//! Module E2E: Teleport Suite & SQLite WAL Persistence (homes, warps, cooldowns, restart recovery, RTP, move cancel).
 
 use std::fs;
 use std::path::PathBuf;
@@ -45,13 +44,11 @@ fn sqlite_wal_homes_warps_cooldowns_and_restart_recovery() {
         pitch: 10.0,
     };
 
-    // Bilingual point name validation
     assert!(validate_point_name_for_lang("zh_cn", "set", 32, true).unwrap_err().contains("保留"));
     assert!(validate_point_name_for_lang("en_us", "set", 32, true).unwrap_err().contains("reserved"));
     assert!(validate_point_name_for_lang("zh_cn", "bad name!", 32, true).is_err());
     assert!(validate_point_name_for_lang("zh_cn", "h", 32, true).is_ok());
 
-    // Boot 1
     {
         let db = Database::open(&db_path, true).expect("open WAL db");
         assert_eq!(db.schema_version().expect("schema_version"), 1);
@@ -106,7 +103,6 @@ fn sqlite_wal_homes_warps_cooldowns_and_restart_recovery() {
         db.checkpoint_wal();
     }
 
-    // Boot 2: verify full persistence after simulated server restart
     {
         let db = Database::open(&db_path, true).expect("reopen WAL db");
         assert!(db.is_ignoring_tpa(alice).unwrap());

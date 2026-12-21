@@ -1,34 +1,4 @@
 #!/usr/bin/env python3
-"""
-Akai Local Live E2E Harness — Horizon 26.3 + Akai Native Server + Fabric 26.3
-(MaLiLib / MiniHUD / Litematica / Syncmatica) driven via `minecraft-mod-mcp`.
-
-Replaces the legacy Rust headless client for real Masa/Syncmatica/UI verification:
-  1. Generates the deterministic Void Test Map ("Akai Test Island") + real MC 26.3
-     Litematica v7 schematic (`akai_test_pavilion.litematic`) via `build_test_map.py`.
-  2. Builds (or reuses) the native `libakai.so` + `horizon-engine` server bundle and
-     starts an isolated `horizon-server` running the void test island.
-  3. Bootstraps Fabric 26.3 + Fabric API + MaLiLib + MiniHUD + Litematica + Syncmatica
-     + `minecraft-mod-mcp` (Chinese client `zh_cn`), auto-connecting to localhost.
-  4. Drives live gameplay assertions via `minecraft-mod-mcp`'s HTTP API (`/api/status`,
-     `/api/cmd`, `/api/screenshot`) plus server command/log/SQLite/disk checks:
-       - `info/` Tab list HUD (TPS / MSPT / 8-category mobcaps)
-       - `/akai status`, `/akai reload`, Chinese `config/akai.toml`
-       - `/sethome h` + `/home h` tab-completion & teleport, `/warp`, `/back`
-       - QuickShulker right-click in hand, inventory (`window == 0`), and chest (`window != 0`)
-       - QuickVillager pickup of Master Librarian (Chinese trade lore) & vehicle placement
-       - Servux (`servux:hud_metadata`, `servux:entity_data`, `servux:structures`, `servux:litematics`)
-       - Syncmatica (`syncmatica:main`) handshake + `.litematic` sync & `/akai syncmatica list`
-
-Usage:
-  python3 scripts/e2e/akai_fabric_mcp_e2e.py --self-test
-  python3 scripts/e2e/akai_fabric_mcp_e2e.py \\
-      --bin-dir /tmp/horizon-bin/horizon-linux-x86_64 \\
-      --server-sdk /tmp/horizon-server-sdk \\
-      --resources-dir /tmp/akai-resources-26.3 \\
-      --java /tmp/jdk25/bin/java \\
-      --headless-xvfb
-"""
 
 from __future__ import annotations
 
@@ -57,10 +27,9 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-import akai_live_e2e  # noqa: E402
-import build_test_map  # noqa: E402
+import akai_live_e2e
+import build_test_map
 
-# Verified official Fabric 26.3 mod artifacts
 FABRIC_26_3_MODS: dict[str, tuple[str, str]] = {
     "fabric-api": (
         "fabric-api-0.169.4+26.3.jar",
@@ -88,7 +57,6 @@ FABRIC_26_3_MODS: dict[str, tuple[str, str]] = {
     ),
 }
 
-
 def pick_free_port(preferred: int = 0) -> int:
     if preferred > 0:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -101,14 +69,7 @@ def pick_free_port(preferred: int = 0) -> int:
         s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
 
-
-# ---------------------------------------------------------------------------
-# HTTP Client for `minecraft-mod-mcp` In-Game Mod
-# ---------------------------------------------------------------------------
-
-
 class McpModClient:
-    """Direct HTTP client for the `minecraft-mod-mcp` in-game mod server."""
 
     def __init__(
         self,
@@ -193,7 +154,6 @@ class McpModClient:
                 save_path.write_bytes(base64.b64decode(b64))
         return data
 
-    # Convenience wrappers matching minecraft-mod-mcp handlers
     def ping(self) -> dict[str, Any]:
         return self.cmd("ping")
 
@@ -248,12 +208,6 @@ class McpModClient:
     def set_view_angle(self, yaw: float, pitch: float) -> dict[str, Any]:
         return self.cmd("set_view_angle", yaw=yaw, pitch=pitch)
 
-
-# ---------------------------------------------------------------------------
-# Fabric 26.3 Client Preparation (Chinese Locale + Masa Configs + Schematics)
-# ---------------------------------------------------------------------------
-
-
 def ensure_fabric_mods(cache_dir: Path) -> list[Path]:
     cache_dir.mkdir(parents=True, exist_ok=True)
     paths: list[Path] = []
@@ -267,14 +221,12 @@ def ensure_fabric_mods(cache_dir: Path) -> list[Path]:
         paths.append(dst)
     return paths
 
-
 def prepare_client_profile(
     mc_dir: Path,
     mod_jars: list[Path],
     schematic_path: Path,
     lang: str = "zh_cn",
 ) -> None:
-    """Stages Fabric 26.3 mods, schematic, Chinese options.txt, and Masa configs."""
     mods_dir = mc_dir / "mods"
     schematics_dir = mc_dir / "schematics"
     config_dir = mc_dir / "config"
@@ -282,14 +234,11 @@ def prepare_client_profile(
     schematics_dir.mkdir(parents=True, exist_ok=True)
     config_dir.mkdir(parents=True, exist_ok=True)
 
-    # Stage mods (avoid duplicates of older versions of the same mod)
     for jar in mod_jars:
         shutil.copy2(jar, mods_dir / jar.name)
 
-    # Stage real Akai Test Pavilion .litematic for Litematica + Syncmatica
     shutil.copy2(schematic_path, schematics_dir / schematic_path.name)
 
-    # Configure Minecraft client in Simplified Chinese with automation-friendly settings
     options_path = mc_dir / "options.txt"
     desired_opts = {
         "lang": lang,
@@ -314,7 +263,6 @@ def prepare_client_profile(
         encoding="utf-8",
     )
 
-    # Pre-enable MiniHUD overlay & Servux HUD/Structure/Entity sync (exact 26.3 keys)
     minihud_cfg = {
         "Generic": {
             "mainRenderingToggle": True,
@@ -347,7 +295,6 @@ def prepare_client_profile(
         json.dumps(minihud_cfg, indent=2) + "\n", encoding="utf-8"
     )
 
-    # Pre-enable Litematica Servux integration
     litematica_cfg = {
         "Generic": {
             "entityDataSync": True,
@@ -358,18 +305,11 @@ def prepare_client_profile(
         json.dumps(litematica_cfg, indent=2) + "\n", encoding="utf-8"
     )
 
-
-# ---------------------------------------------------------------------------
-# Horizon Server Supervisor Helper
-# ---------------------------------------------------------------------------
-
-
 @dataclass
 class CheckResult:
     name: str
     passed: bool
     detail: str
-
 
 class LiveHorizonServer:
     def __init__(
@@ -394,7 +334,6 @@ class LiveHorizonServer:
         if not res_link.exists():
             os.symlink(self.resources_dir.resolve(), res_link)
 
-        # Copy engine + libakai.so + runtime libs beside horizon-server
         for item in self.engine_dir.iterdir():
             dst = self.server_dir / item.name
             if dst.exists() or dst.is_symlink():
@@ -431,7 +370,6 @@ class LiveHorizonServer:
         ]
         subprocess.run(init_cmd, check=True, cwd=str(self.server_dir))
 
-        # Patch server.toml for offline-mode local MCP testing
         toml_path = self.server_dir / "server.toml"
         txt = toml_path.read_text(encoding="utf-8")
         if "online_mode = true" in txt:
@@ -507,18 +445,7 @@ class LiveHorizonServer:
                 self.proc.kill()
         self.proc = None
 
-
-# ---------------------------------------------------------------------------
-# Full Live E2E Scenario Runner
-# ---------------------------------------------------------------------------
-
-
 class X11InputDriver:
-    """
-    Sends real X11 keyboard/mouse events via `xdotool` to the Minecraft 26.3 SDL3
-    window (MC 26.3 replaced GLFW with SDL3, so X11 events reliably drive chat,
-    Tab completion, hotbar selection, sneak+right-click, and GUI clicks).
-    """
 
     def __init__(self, display: str | None) -> None:
         self.display = display
@@ -606,7 +533,6 @@ class X11InputDriver:
             return
         subprocess.run([self.xdotool, "click", str(button)], env=self._env(), check=False, capture_output=True)
 
-
 def launch_fabric_mcp_client(
     mc_dir: Path,
     java_path: str,
@@ -640,7 +566,6 @@ def launch_fabric_mcp_client(
         env.setdefault("MESA_GL_VERSION_OVERRIDE", "4.6")
         env["SDL_VIDEO_X11_XINPUT2"] = "0"
 
-    # Ensure offline account exists and is selected
     subprocess.run(
         ["npx", "-y", "minecraft-mod-mcp", "auth", "offline", player_name],
         env=env,
@@ -688,7 +613,6 @@ def launch_fabric_mcp_client(
     )
     return proc, xvfb_proc, display
 
-
 def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
     work_dir = Path(args.work_dir).resolve() if args.work_dir else Path(tempfile.mkdtemp(prefix="akai_fabric_mcp_e2e_"))
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -707,7 +631,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
     def want(case_group: str) -> bool:
         return only_set is None or case_group in only_set
 
-    # 1. Build test map bundle + real .litematic
     map_dir = work_dir / "test-map"
     manifest = build_test_map.write_test_map_bundle(map_dir, zones=zone_list)
     litematic_path = Path(manifest["schematic"]["file_path"])
@@ -717,7 +640,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
         f"generated {litematic_path.name} ({manifest['schematic']['size_bytes']} B, hash={manifest['schematic']['syncmatica_hash']})",
     )
 
-    # 2. Build or reuse native server engine
     engine_dir = Path(args.engine_dir).resolve() if args.engine_dir else (work_dir / "engine")
     if not (engine_dir / "horizon-engine").is_file() or not (engine_dir / "libakai.so").is_file():
         print("[build] Building Akai native server engine...")
@@ -729,7 +651,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
         )
     record("native_engine_ready", (engine_dir / "libakai.so").is_file(), str(engine_dir / "libakai.so"))
 
-    # 3. Boot Horizon void server + carve Akai Test Island
     server_port = pick_free_port(args.server_port)
     srv = LiveHorizonServer(
         horizon_server_bin=Path(args.bin_dir).resolve() / "horizon-server",
@@ -745,7 +666,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
         srv.init_void_world()
         srv.start(timeout_sec=120.0)
 
-        # Verify Chinese config/akai.toml & /akai status
         cfg_path = srv.server_dir / "config" / "akai.toml"
         cfg_text = cfg_path.read_text(encoding="utf-8") if cfg_path.is_file() else ""
         has_zh_comments = ("# Akai" in cfg_text) and ("快捷盒子" in cfg_text) and ("Tab" in cfg_text)
@@ -757,7 +677,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
             f"zh_comments={has_zh_comments}, no_static_lang={no_static_lang}, status={status_out.splitlines()[0] if status_out else ''}",
         )
 
-        # Carve the void test island & verify no unloaded-chunk or syntax errors
         map_cmds = build_test_map.build_map_setup_commands(zones=zone_list)
         cmd_failures: list[str] = []
         for c in map_cmds:
@@ -777,7 +696,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
         if args.server_only:
             return results
 
-        # 4. Prepare Fabric 26.3 + Masa + MCP client (when --mc-dir is passed, minecraft-mod-mcp uses it as --gameDir)
         mc_dir = Path(args.mc_dir).resolve()
         mod_jars = ensure_fabric_mods(Path(args.mods_cache).resolve())
         prepare_client_profile(mc_dir, mod_jars, litematic_path, lang="zh_cn")
@@ -805,7 +723,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                 mc_pid = st["pid"]
             record("mcp_mod_connected", True, f"port={st.get('port')} loader={st.get('loader')} ver={st.get('version')} pid={mc_pid}")
 
-            # Wait until player fully spawns in-world (non-zero coordinates)
             joined = False
             pinfo: dict[str, Any] = {}
             deadline = time.monotonic() + 120.0
@@ -823,7 +740,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
             if not joined:
                 return results
 
-            # Check Fabric latest.log to confirm all Masa mods (malilib, minihud, litematica, syncmatica) loaded
             latest_log_path = mc_dir / "logs" / "latest.log"
             client_latest = latest_log_path.read_text(encoding="utf-8", errors="replace") if latest_log_path.is_file() else ""
             loaded_mods = {
@@ -836,7 +752,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                 ", ".join(f"{k}={'OK' if v else 'MISS'}" for k, v in loaded_mods.items()),
             )
 
-            # Give OP & starter kit
             srv.cmd(f"op {args.player}")
             for kit_cmd in build_test_map.build_player_kit_commands(args.player, zones=zone_list):
                 try:
@@ -863,7 +778,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                     time.sleep(0.2)
                     mcp.press_key("enter")
 
-            # 4. Test Chinese client language via /akai status & Tab HUD
             if want("info") or want("i18n"):
                 send_chat_command("/akai status")
                 time.sleep(1.5)
@@ -877,7 +791,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                 if x11.available:
                     x11.key_hold("Tab", 1.0)
 
-            # 5. Test /sethome h + /sethome house + /setwarp arena + LIVE `/home ho` + TAB completion -> `house` + teleport!
             if want("teleport"):
                 send_chat_command("/sethome h")
                 time.sleep(1.0)
@@ -897,7 +810,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                         warp_in_db = len(con.execute("SELECT name FROM warps WHERE name = 'arena'").fetchall()) >= 1
                     finally:
                         con.close()
-                # Move player away to Zone 2, then type `/home ho` + Tab + Return to test live Brigadier ask_server completion!
                 srv.cmd(f"tp {args.player} 8.5 64 0.5")
                 time.sleep(1.0)
                 if x11.available:
@@ -905,13 +817,13 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                     x11.key("t")
                     time.sleep(0.35)
                     x11.type_text("/home ho")
-                    time.sleep(0.9)  # wait for server ask_server suggestions packet
+                    time.sleep(0.9)
                     x11.key("Tab")
                     time.sleep(0.35)
                     x11.key("Return")
                 else:
                     send_chat_command("/home house")
-                time.sleep(4.5)  # account for default 3s teleport warmup
+                time.sleep(4.5)
                 p_after = mcp.get_player_info()
                 pos_str = str(p_after.get("pos", ""))
                 returned_home = pos_str.startswith("0.") or pos_str.startswith("-0.")
@@ -921,13 +833,11 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                     f"db_h={home_h_in_db}, db_house={home_house_in_db}, db_warp={warp_in_db}, pos_after_tab_home={pos_str}",
                 )
 
-                # 5b. Test /warp arena and /back
                 send_chat_command("/warp arena")
                 time.sleep(4.2)
                 send_chat_command("/back")
                 time.sleep(4.2)
 
-            # 6. Test QuickShulker: Hand open + Inventory right-click (window == 0) + Chest right-click (window != 0)
             if want("quick_shulker"):
                 mcp.enter_control_mode()
                 time.sleep(0.2)
@@ -945,7 +855,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                 time.sleep(0.4)
 
                 if x11.available:
-                    # Open player inventory (`e`), right-click hotbar slot 0 (cyan_shulker_box -> window==0 deferred open)
                     x11.focus_minecraft_window()
                     x11.key("e")
                     time.sleep(0.7)
@@ -959,15 +868,13 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                     f"hand_use_item={r_hand}, inventory window==0 right-click tested",
                 )
 
-                # Open Zone 2 Test Chest at (8, 64, 0) (window != 0), right-click Slot 0 (shulker inside chest!)
                 mcp.close_screen()
                 srv.cmd(f"tp {args.player} 7.1 64 0.5 -90 25")
                 mcp.set_view_angle(-90.0, 25.0)
                 time.sleep(0.6)
-                r_chest = mcp.use_item()  # interact with chest at (8, 64, 0)
+                r_chest = mcp.use_item()
                 time.sleep(0.8)
                 if x11.available:
-                    # 3-row ContainerScreen 176x168 at 1280x720 guiScale=2: slot 0 = (496, 244) px
                     x11.mouse_move_and_click(496, 244, button=3)
                     time.sleep(0.8)
                 mcp.close_screen()
@@ -978,7 +885,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                     f"chest_interact={r_chest}, slot0 shulker window!=0 right-click tested",
                 )
 
-            # 7. Test Zone 3 QuickVillager Master Librarian pen: sneak + right-click pickup -> verify Chinese/translatable lore!
             if want("quick_villager"):
                 mcp.enter_control_mode()
                 mcp.close_screen()
@@ -993,10 +899,10 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                 print(f"[qv] nearest villager pos: {vil_pos.strip()} | player: {mcp.get_player_info()}")
                 if x11.available:
                     x11.focus_minecraft_window()
-                    x11.key("9")  # empty hand (hotbar slot 8)
+                    x11.key("9")
                     time.sleep(0.35)
                     subprocess.run([x11.xdotool, "keydown", "Shift_L"], env=x11._env(), check=False)
-                    time.sleep(0.6)  # allow client -> server sneak input packet to arrive
+                    time.sleep(0.6)
                     mcp.use_item()
                     time.sleep(0.35)
                     x11.click(3)
@@ -1021,7 +927,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                     f"picked={picked_villager}, translatable_zh_lore={has_translatable_lore}, nbt={inv_nbt.strip()[:220]}",
                 )
 
-                # Place picked-up Librarian back into Zone 3 Oak Boat at (-6, 64, 4)
                 if picked_villager:
                     srv.cmd(f"tp {args.player} -6.0 64 2.8 0 30")
                     mcp.set_view_angle(0.0, 30.0)
@@ -1029,7 +934,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                     mcp.use_item()
                     time.sleep(0.8)
 
-            # 8. Test Zone 4 Servux & Syncmatica protocol health on both server & client logs
             if want("servux_syncmatica") or want("servux") or want("syncmatica"):
                 srv.cmd(f"tp {args.player} 0.5 64 11.5 0 15")
                 time.sleep(3.0)
@@ -1053,7 +957,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
                     os.kill(mc_pid, signal.SIGTERM)
                 except ProcessLookupError:
                     pass
-            # Copy client latest.log into work_dir for easy post-run inspection
             latest_log_path = mc_dir / "logs" / "latest.log"
             if latest_log_path.is_file():
                 shutil.copy2(latest_log_path, work_dir / "mc-latest.log")
@@ -1074,12 +977,6 @@ def run_live_suite(args: argparse.Namespace) -> list[CheckResult]:
         srv.stop()
 
     return results
-
-
-# ---------------------------------------------------------------------------
-# Fast Offline Self-Test (run in PR CI without Mojang jars or network)
-# ---------------------------------------------------------------------------
-
 
 def run_self_test() -> None:
     expected_token = "akai-selftest-token"
@@ -1149,7 +1046,6 @@ def run_self_test() -> None:
             client.screenshot(shot)
             assert shot.is_file() and shot.read_bytes().startswith(b"\x89PNG")
 
-            # Verify client profile staging (Chinese options + Masa configs + schematic)
             manifest = build_test_map.write_test_map_bundle(td_path / "map")
             fake_jar = td_path / "fake-mod.jar"
             fake_jar.write_bytes(b"PK\x03\x04fakejar")
@@ -1167,7 +1063,6 @@ def run_self_test() -> None:
     finally:
         httpd.shutdown()
         httpd.server_close()
-
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Akai live Fabric 26.3 + Masa + minecraft-mod-mcp E2E runner")
@@ -1198,7 +1093,6 @@ def main() -> int:
     failed = [r for r in results if not r.passed]
     print(f"\n=== Summary: {len(results) - len(failed)}/{len(results)} passed ===")
     return 1 if failed else 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

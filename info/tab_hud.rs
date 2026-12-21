@@ -17,7 +17,6 @@ pub struct DimensionMobCaps {
     pub spawnable_chunks: i32,
 }
 
-/// Reads effective `(tps, mspt)` from the Horizon server host.
 pub fn read_tps_mspt(host: &dyn ServerHost) -> (f64, f64) {
     let (tick_rate_raw, mspt_raw) = host.tick_stats();
     let mspt = if mspt_raw.is_finite() && mspt_raw >= 0.0 {
@@ -41,7 +40,6 @@ pub fn read_tps_mspt(host: &dyn ServerHost) -> (f64, f64) {
     (tps.clamp(0.0, target_rate), mspt)
 }
 
-/// Computes Carpet/vanilla-compatible 8-category mobcaps for every dimension with online players.
 pub fn compute_dimension_mobcaps(host: &dyn ServerHost) -> HashMap<String, DimensionMobCaps> {
     let mut out = HashMap::new();
     for level in host.levels().list_levels() {
@@ -189,18 +187,17 @@ pub fn mobcap_current_color(current: i32, cap: i32) -> &'static str {
 
 pub fn mobcap_category_color(idx: usize) -> &'static str {
     match idx {
-        0 => "dark_red",  // Monster
-        1 => "green",     // Creature
-        2 => "dark_gray", // Ambient
-        3 => "white",     // Axolotls
-        4 => "white",     // UndergroundWaterCreature
-        5 => "dark_blue", // WaterCreature
-        6 => "aqua",      // WaterAmbient
-        _ => "white",     // Misc
+        0 => "dark_red",
+        1 => "green",
+        2 => "dark_gray",
+        3 => "white",
+        4 => "white",
+        5 => "dark_blue",
+        6 => "aqua",
+        _ => "white",
     }
 }
 
-/// Builds the Carpet-style Tab list header (`Text::literal("")` if empty).
 pub fn build_tab_header(cfg: &InfoConfig) -> Text {
     if cfg.header.is_empty() {
         Text::literal("")
@@ -209,10 +206,6 @@ pub fn build_tab_header(cfg: &InfoConfig) -> Text {
     }
 }
 
-/// Builds the Carpet-style Tab list footer:
-/// Line 1: `TPS: 20.0 MSPT: 12.4`
-/// Line 2: `12/70,8/10,0/15,0/5,0/5,2/5,4/20,-/-1` (dynamically colored by load ratio & category)
-/// Optional Line 3 (when `show_online_count = true`): localized online player count
 pub fn build_tab_footer(
     cfg: &InfoConfig,
     tps: f64,
@@ -276,7 +269,6 @@ mod tests {
     #[test]
     fn tps_mspt_and_mobcap_footer_matches_carpet_layout() {
         let cfg = InfoConfig::default();
-        // Simulate 11 players' worth of chunks (3289 spawnable chunks -> 796 monster cap, etc.)
         let counts = [1402, 398, 103, 18, 41, 44, 40, 0];
         let caps = build_mobcaps(&counts, 3289, &SpawnLimits::VANILLA);
         assert_eq!(caps.slots[0], MobCapSlot { current: 1402, cap: 796 });

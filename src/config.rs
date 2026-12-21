@@ -633,7 +633,6 @@ impl AkaiConfig {
     }
 }
 
-/// 将默认配置渲染为带详细中文注释的 TOML 文本，保持与 `AkaiConfig::default()` 完全一致的反序列化结果。
 pub fn render_default_toml(cfg: &AkaiConfig) -> Result<String, String> {
     let raw = toml::to_string_pretty(cfg)
         .map_err(|e| format!("failed to serialize default config: {e}"))?;
@@ -891,12 +890,10 @@ mod tests {
         let reparsed: AkaiConfig = toml::from_str(&generated).expect("reparse generated config");
         assert_eq!(reparsed, AkaiConfig::default());
 
-        // Legacy configs containing `language = "en_us"` still parse cleanly without error.
         let legacy: AkaiConfig = toml::from_str("[general]\nlanguage = \"en_us\"\n")
             .expect("legacy language key should be ignored cleanly");
         assert_eq!(legacy, AkaiConfig::default());
 
-        // Independent toggle: QuickShulker-only mode
         fs::write(
             &path,
             "[quick_shulker]\nenabled = true\n[quick_villager]\nenabled = false\n[teleport_common]\nenabled = false\n[info]\nenabled = false\n[servux]\nenabled = false\n[syncmatica]\nenabled = false\n",
@@ -910,7 +907,6 @@ mod tests {
         assert!(!qs_only.servux.enabled);
         assert!(!qs_only.syncmatica.enabled);
 
-        // Partial override picks up defaults for omitted sections.
         fs::write(
             &path,
             "[home]\nmax_homes = 12\n[warp]\nmax_warps_per_player = 7\n",
@@ -921,7 +917,6 @@ mod tests {
         assert_eq!(reloaded.warp.max_warps_per_player, 7);
         assert!(reloaded.quick_shulker.enabled);
 
-        // Invalid TOML keeps previous valid config.
         fs::write(&path, "[home\nbroken = ==").unwrap();
         assert!(mgr.reload().is_err());
         assert_eq!(mgr.snapshot().home.max_homes, 12);

@@ -4,12 +4,13 @@ on:
   push:
     tags:
       - "v*"
+      - "[0-9]*"
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "发布标签（例如 v0.1）"
+        description: "发布版本号（例如 1.9）"
         required: true
-        default: "v0.1"
+        default: "1.9"
       sdk_repo:
         description: "Horizonarm 发布仓库"
         required: false

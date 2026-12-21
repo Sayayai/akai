@@ -5,15 +5,12 @@ use crate::util::i18n;
 use crate::util::nbt::{get_compound, get_i32, get_list, get_str};
 use crate::util::text::{non_italic, translatable_non_italic};
 
-/// Vanilla items that also have a same-named block id in the registry but use `item.minecraft.*`
-/// as their item translation key (preferring item name over crop/block name).
 const PREFER_ITEM_TRANSLATION_KEY: &[&str] = &[
     "minecraft:wheat",
     "minecraft:nether_wart",
     "minecraft:resin_clump",
 ];
 
-/// Fallback set of common villager-trade block IDs when building lore without a live `Host`.
 const COMMON_BLOCK_ITEM_IDS: &[&str] = &[
     "minecraft:bookshelf",
     "minecraft:lantern",
@@ -217,9 +214,6 @@ pub fn is_baby(entity_nbt: &Compound) -> bool {
     matches!(entity_nbt.get(&"IsBaby".into()), Some(Tag::Byte(v)) if *v != 0)
 }
 
-/// Collects client-translatable `Text` lines for villager trade previews.
-/// Each item, block, and enchantment uses Minecraft's native translation keys so Chinese clients
-/// render Chinese names, English clients render English names, and all other locales match natively.
 pub fn collect_trade_preview_texts(
     host: Option<&dyn Host>,
     entity_type: &str,
@@ -566,7 +560,6 @@ mod tests {
         assert_eq!(trades.len(), 1);
         assert_eq!(trades[0].plain(), "18x Emerald + Book -> Mending I");
 
-        // Verify native Minecraft translation keys are present so clients localize automatically
         let serialized = format!("{:?}", trades[0]);
         assert!(serialized.contains("item.minecraft.emerald"));
         assert!(serialized.contains("item.minecraft.book"));

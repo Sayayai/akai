@@ -34,7 +34,6 @@ impl QuickVillagerModule {
     }
 
     pub fn on_player_logged_out(&self, _uuid: u128) {
-        // Keep active cooldowns across relogs to prevent disconnect-relog bypass; prune expired only.
         let now = Instant::now();
         self.cooldowns
             .lock()
@@ -54,7 +53,6 @@ impl QuickVillagerModule {
         }
         let player = host.players().acting_player()?;
 
-        // Branch 1: Vehicle placement if player is holding a captured QuickVillager item and clicks a boat/minecart.
         if cfg.allow_vehicle_placement
             && is_mountable_vehicle(event.kind)
             && let Some(stack) = event.stack
@@ -106,7 +104,6 @@ impl QuickVillagerModule {
             return Some(InteractionResult::SuccessServer);
         }
 
-        // Branch 2: Entity pickup (Main hand only, supported entity type)
         if event.hand != Hand::Main || !is_supported_entity(event.kind, cfg) {
             return None;
         }
@@ -130,7 +127,6 @@ impl QuickVillagerModule {
             return None;
         }
 
-        // Distance guard
         let p_pos = player.entity().position(host)?;
         let e_pos = target.position(host)?;
         let dx = p_pos[0] - e_pos[0];
@@ -141,7 +137,6 @@ impl QuickVillagerModule {
             return Some(InteractionResult::Fail);
         }
 
-        // Refuse if actively trading
         if let Some(merchant) = host.merchant(target)
             && merchant.trading_player(host).is_some()
         {
@@ -155,7 +150,6 @@ impl QuickVillagerModule {
             return Some(InteractionResult::Fail);
         }
 
-        // Cooldown check
         if cfg.cooldown_seconds > 0 && !permissions::has_perm(host, player, &QUICKVILLAGER_BYPASS_COOLDOWN) {
             let now = Instant::now();
             let guard = self.cooldowns.lock().unwrap_or_else(|e| e.into_inner());
@@ -181,7 +175,6 @@ impl QuickVillagerModule {
 
         let raw_nbt = target.nbt(host)?;
 
-        // Specific entity rule checks
         if is_baby(&raw_nbt) && !cfg.allow_baby_villager {
             return Some(InteractionResult::Fail);
         }
@@ -195,7 +188,6 @@ impl QuickVillagerModule {
             return Some(InteractionResult::Fail);
         }
 
-        // Inventory fullness check BEFORE discarding entity when configured to deny
         let has_free_slot = count_free_main_slots(player, host) > 0;
         if !has_free_slot && cfg.inventory_full_action.eq_ignore_ascii_case("deny") {
             let _ = player.tell(
@@ -218,7 +210,6 @@ impl QuickVillagerModule {
             }
         };
 
-        // Atomic pickup: discard entity BEFORE granting item so double-click/trade races cannot duplicate.
         if !target.discard(host) {
             return Some(InteractionResult::Fail);
         }
@@ -272,7 +263,6 @@ impl QuickVillagerModule {
         let Some(payload) = decode_villager_item(stack) else {
             return Flow::Continue;
         };
-        // Never allow vanilla to place a QuickVillager player_head as a skull block (which strips custom_data).
         if !cfg.enabled {
             event.cancelled = true;
             *event.cancellation_result = InteractionResult::Fail;
@@ -410,7 +400,6 @@ impl QuickVillagerModule {
             }
         }
 
-        // Exact hand slot resolution for atomic consume-before-summon.
         let slot = match hand {
             Hand::Main => u32::try_from(player.selected_slot(host)?).ok().filter(|s| *s < 9)?,
             Hand::Off => 40u32,
@@ -423,7 +412,6 @@ impl QuickVillagerModule {
             .into_iter()
             .find(|(s, _)| *s == slot)
             .map(|(_, st)| st)?;
-        // Verify the slot still holds this exact villager head and is a single-item stack.
         let slot_payload = decode_villager_item(&orig_slot_stack)?;
         if slot_payload.pickup_uid != payload.pickup_uid || orig_slot_stack.count() != 1 {
             return None;

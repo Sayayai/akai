@@ -1,14 +1,12 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Pure-Rust RFC 1321 MD5 digest (16 bytes), zero-copy via streaming `Md5Hasher`.
 pub fn md5(data: &[u8]) -> [u8; 16] {
     let mut hasher = Md5Hasher::new();
     hasher.update(data);
     hasher.finalize()
 }
 
-/// Incremental MD5 hasher for streaming large `.litematic` chunks without copying the whole file.
 #[derive(Clone)]
 pub struct Md5Hasher {
     state: [u32; 4],
@@ -129,7 +127,6 @@ impl Md5Hasher {
     }
 }
 
-/// Java `UUID.nameUUIDFromBytes(input)`: MD5(input) with RFC 4122 version 3 & variant bits stamped.
 pub fn java_uuid_from_bytes(input: &[u8]) -> u128 {
     let mut hash = md5(input);
     hash[6] = (hash[6] & 0x0F) | 0x30;
@@ -137,7 +134,6 @@ pub fn java_uuid_from_bytes(input: &[u8]) -> u128 {
     u128::from_be_bytes(hash)
 }
 
-/// Syncmatica file checksum: `UUID.nameUUIDFromBytes(MD5(file_bytes))` (double-MD5 UUIDv3).
 pub fn syncmatica_file_hash(file_bytes: &[u8]) -> u128 {
     let inner = md5(file_bytes);
     java_uuid_from_bytes(&inner)
@@ -218,7 +214,6 @@ pub fn base64_encode(input: &[u8]) -> String {
     out
 }
 
-/// Deterministic fast PRNG (`SplitMix64`) for RTP sampling and random IDs.
 pub struct SplitMix64 {
     state: u64,
 }
@@ -246,11 +241,9 @@ impl SplitMix64 {
     }
 
     pub fn next_f64(&mut self) -> f64 {
-        // Uniform in [0.0, 1.0) using 53 high bits.
         ((self.next_u64() >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
     }
 
-    /// Standard normal sample via Box-Muller transform.
     pub fn next_gaussian(&mut self) -> f64 {
         let u1 = self.next_f64().max(f64::MIN_POSITIVE);
         let u2 = self.next_f64();
@@ -262,7 +255,6 @@ pub fn random_uuid() -> u128 {
     let mut rng = SplitMix64::from_entropy();
     let mut hi = rng.next_u64();
     let mut lo = rng.next_u64();
-    // Stamp UUID v4 + RFC 4122 variant.
     hi = (hi & !0x0000_0000_0000_F000) | 0x0000_0000_0000_4000;
     lo = (lo & 0x3FFF_FFFF_FFFF_FFFF) | 0x8000_0000_0000_0000;
     (u128::from(hi) << 64) | u128::from(lo)
@@ -289,11 +281,9 @@ mod tests {
 
     #[test]
     fn java_uuid_v3_and_syncmatica_double_md5() {
-        // Java UUID.nameUUIDFromBytes("abc".getBytes()) == 90015098-3cd2-3fb0-9696-3f7d28e17f72
         let u = java_uuid_from_bytes(b"abc");
         assert_eq!(format_uuid(u), "90015098-3cd2-3fb0-9696-3f7d28e17f72");
 
-        // Double MD5 UUIDv3: MD5(b"abc") raw 16 bytes -> MD5 -> v3/variant
         let inner = md5(b"abc");
         let double = syncmatica_file_hash(b"abc");
         assert_eq!(double, java_uuid_from_bytes(&inner));

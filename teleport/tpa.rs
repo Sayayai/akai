@@ -17,9 +17,7 @@ use super::engine::{TeleportEngine, TeleportTarget, is_cooldown_bypassed};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TpaDirection {
-    /// Requester teleports to Target.
     ToTarget,
-    /// Target teleports to Requester.
     SummonHere,
 }
 
@@ -35,7 +33,6 @@ pub struct TpaRequest {
 
 #[derive(Default)]
 pub struct TpaManager {
-    /// Target UUID -> LIFO queue (last element is most recent).
     pending_by_target: Mutex<HashMap<u128, Vec<TpaRequest>>>,
 }
 
@@ -167,7 +164,6 @@ impl TpaManager {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let queue = guard.entry(target_uuid).or_default();
-            // Deduplicate existing request from same requester so LIFO brings latest forward cleanly.
             let now = Instant::now();
             queue.retain(|r| r.requester != caller_uuid && now < r.expires_at);
             if queue.len() >= cfg.tpa.max_pending_per_player.max(1) {

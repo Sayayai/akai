@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-/// Configuration for the NetworksExpansion (`networks`) module in `config/akai.toml`.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct NetworksConfig {
@@ -47,7 +46,6 @@ impl Default for NetworksConfig {
     }
 }
 
-/// CellNet subsystem settings (`[networks.cellnet]`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct CellnetConfig {
@@ -64,7 +62,6 @@ impl Default for CellnetConfig {
     }
 }
 
-/// CellNet SQLite persistence & backup settings (`[networks.cellnet_storage]`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct CellnetStorageConfig {
@@ -85,7 +82,6 @@ impl Default for CellnetStorageConfig {
     }
 }
 
-/// Chain transport framework settings (`[networks.chain]`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct ChainConfig {
@@ -111,7 +107,6 @@ impl Default for ChainConfig {
 }
 
 impl NetworksConfig {
-    /// Clamps and normalizes invalid or out-of-range values in place.
     pub fn sanitized(&mut self) {
         if self.max_nodes_per_network == 0 {
             self.max_nodes_per_network = 8_000;
@@ -213,7 +208,6 @@ impl NetworksConfig {
     }
 }
 
-/// Chinese section header comments for `config/akai.toml`.
 pub fn section_comment_zh(section: &str) -> Option<&'static str> {
     match section {
         "[networks]" => Some(
@@ -230,7 +224,6 @@ pub fn section_comment_zh(section: &str) -> Option<&'static str> {
     }
 }
 
-/// Chinese key-level comments for `config/akai.toml`.
 pub fn key_comment_zh(section: &str, key: &str) -> Option<&'static str> {
     match (section, key) {
         ("[networks]", "enabled") => Some("【独立总开关】是否启用网络拓展（NetworksExpansion）模块"),

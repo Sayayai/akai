@@ -2,10 +2,8 @@ use std::collections::{HashSet, VecDeque};
 
 use super::types::{BlockCoord, FxHashMap, FxHashSet, ItemFlowRecord, ItemKey, NetworkMachineData, NodeType};
 
-/// Default maximum counted nodes per network (matches `NetworkController`'s `max_nodes` default).
 pub const DEFAULT_MAX_NODES: usize = 8000;
 
-/// Per-controller item flow bucket used by [`ItemFlowTracker`].
 #[derive(Clone, Debug, Default)]
 struct ControllerFlowBucket {
     records: FxHashMap<ItemKey, ItemFlowRecord>,
@@ -13,8 +11,6 @@ struct ControllerFlowBucket {
     last_updated_ms: i64,
 }
 
-/// Tracks real-time item inflow/outflow statistics per network controller for `ItemFlowViewer`,
-/// with threshold- and deadline-based garbage collection mirroring NetworksExpansion's `ItemFlowRecord`.
 #[derive(Clone, Debug, Default)]
 pub struct ItemFlowTracker {
     buckets: FxHashMap<BlockCoord, ControllerFlowBucket>,
@@ -25,7 +21,6 @@ impl ItemFlowTracker {
         Self::default()
     }
 
-    /// Records `amount` items entering the network rooted at `controller`.
     pub fn record_in(
         &mut self,
         controller: &BlockCoord,
@@ -54,7 +49,6 @@ impl ItemFlowTracker {
         }
     }
 
-    /// Records `amount` items leaving the network rooted at `controller`.
     pub fn record_out(
         &mut self,
         controller: &BlockCoord,
@@ -83,7 +77,6 @@ impl ItemFlowTracker {
         }
     }
 
-    /// Returns all currently tracked flow records for `controller`.
     pub fn get_flows(&self, controller: &BlockCoord) -> Vec<ItemFlowRecord> {
         self.buckets
             .get(controller)
@@ -91,12 +84,10 @@ impl ItemFlowTracker {
             .unwrap_or_default()
     }
 
-    /// Returns the flow record for a specific `key` under `controller`, if present.
     pub fn get_flow(&self, controller: &BlockCoord, key: &ItemKey) -> Option<&ItemFlowRecord> {
         self.buckets.get(controller)?.records.get(key)
     }
 
-    /// Returns the number of recorded flow events for `controller` since its last GC.
     pub fn event_count(&self, controller: &BlockCoord) -> usize {
         self.buckets
             .get(controller)
@@ -104,17 +95,10 @@ impl ItemFlowTracker {
             .unwrap_or(0)
     }
 
-    /// Force-clears all flow records for a specific controller (mirrors `ItemFlowRecord.forceGC`).
     pub fn clear_controller(&mut self, controller: &BlockCoord) {
         self.buckets.remove(controller);
     }
 
-    /// Runs garbage collection across all tracked controllers:
-    /// - Clears any controller bucket whose `event_count > threshold`.
-    /// - Clears any controller bucket idle longer than `deadline_ms` (`now_ms - last_updated_ms > deadline_ms`).
-    /// - Prunes individual item records idle longer than `deadline_ms`.
-    ///
-    /// Returns the total number of individual [`ItemFlowRecord`] entries removed.
     pub fn gc(&mut self, threshold: usize, deadline_ms: i64, now_ms: i64) -> usize {
         let mut removed_records = 0usize;
         let deadline = deadline_ms.max(0);
@@ -144,20 +128,14 @@ impl ItemFlowTracker {
     }
 }
 
-/// Live discovered topology rooted at a `Controller` block.
 #[derive(Clone, Debug)]
 pub struct NetworkRoot {
     pub controller: BlockCoord,
-    /// All connected nodes in this network (including the root controller and non-counted attached leaves).
     pub nodes: HashSet<BlockCoord>,
-    /// Number of connected nodes where `NodeType::counts_as_network_node()` is true.
     pub counted_nodes: usize,
-    /// True if BFS discovery stopped early because `counted_nodes` reached `max_nodes`.
     pub truncated: bool,
-    /// Additional `Controller` blocks discovered on the same connected network.
     pub conflicting_controllers: Vec<BlockCoord>,
 
-    // Categorized node lists
     pub bridges: Vec<BlockCoord>,
     pub storage_monitors: Vec<BlockCoord>,
     pub input_only_monitors: Vec<BlockCoord>,
@@ -190,15 +168,10 @@ pub struct NetworkRoot {
     pub flow_viewers: Vec<BlockCoord>,
     pub managers: Vec<BlockCoord>,
 
-    /// Aggregated stored energy across all `power_nodes`.
     pub root_power: i64,
-    /// Aggregated energy capacity across all `power_nodes`.
     pub root_power_capacity: i64,
-    /// `max_nodes` limit used when this root was discovered.
     pub discovered_max_nodes: usize,
-    /// Pre-categorized auxiliary machines (ControlX, ControlV, Offsetter, DueMachine) to avoid O(N) scans per tick.
     pub aux_machines: Vec<BlockCoord>,
-    /// Pre-indexed direct storage blocks (QuantumStorage, NetworksDrawer, SimpleStorageChest) in or 6-way adjacent to this network.
     pub adjacent_storages: Vec<BlockCoord>,
 }
 
@@ -398,16 +371,11 @@ impl NetworkRoot {
             NodeType::QuantumManager | NodeType::DrawerManager | NodeType::CrafterManager => {
                 self.managers.push(coord);
             }
-            // Other network or leaf nodes remain indexed in `self.nodes`.
             _ => {}
         }
     }
 }
 
-/// Central world-level graph of placed NetworksExpansion machines, wireless links,
-/// discovered network caches, reverse node-to-controller lookup, and item flow tracking.
-/// 16x16x16 subchunk spatial index: `Option<NodeType>` is 1 byte, so an entire subchunk
-/// fits in 4 KB (L1 cache friendly) and gives O(1) zero-hash neighbor lookup during BFS.
 #[derive(Clone, Debug)]
 struct SubchunkGrid {
     cells: Box<[Option<NodeType>; 4096]>,
@@ -452,7 +420,6 @@ impl SubchunkGrid {
     }
 }
 
-/// Stack-inline controller list: 99.9% of nodes belong to a single controller (zero heap alloc).
 #[derive(Clone, Debug)]
 enum ControllerList {
     One(BlockCoord),
@@ -521,7 +488,6 @@ impl ControllerList {
 pub struct NetworkGraph {
     pub machines: FxHashMap<BlockCoord, NetworkMachineData>,
     pub wireless_links: FxHashMap<BlockCoord, BlockCoord>,
-    /// 16x16x16 subchunk spatial index for zero-hash O(1) neighbor lookup in BFS.
     subchunks: FxHashMap<(super::types::DimKey, i32, i32, i32), SubchunkGrid>,
     roots_cache: FxHashMap<BlockCoord, NetworkRoot>,
     node_to_controller: FxHashMap<BlockCoord, ControllerList>,
@@ -529,9 +495,7 @@ pub struct NetworkGraph {
     wireless_rx_to_tx: FxHashMap<BlockCoord, Vec<BlockCoord>>,
     pub flow_tracker: ItemFlowTracker,
     pub max_nodes: usize,
-    /// Coordinates of machines placed/modified since last incremental DB flush.
     pub dirty_machines: FxHashSet<BlockCoord>,
-    /// Coordinates of machines removed since last incremental DB flush.
     pub deleted_machines: FxHashSet<BlockCoord>,
 }
 
@@ -562,7 +526,6 @@ impl NetworkGraph {
         }
     }
 
-    /// Inserts or replaces a machine at its coordinate and invalidates affected network caches.
     pub fn place_machine(&mut self, data: NetworkMachineData) {
         let coord = data.coord;
         let new_type = data.node_type;
@@ -601,10 +564,6 @@ impl NetworkGraph {
             return;
         }
 
-        // O(1) Incremental Attach fast path:
-        // If placing a brand-new standard node whose 6-way neighbors all belong to the exact same
-        // single cached controller (no wireless, no uncached adjacent nodes, no conflict/truncation),
-        // register it directly into the cached NetworkRoot without triggering a full BFS rebuild!
         if !had_prev
             && !new_type.is_wireless_transmitter()
             && new_type != NodeType::WirelessReceiver
@@ -629,7 +588,6 @@ impl NetworkGraph {
                         }
                     }
                 } else if self.machines.contains_key(&n) {
-                    // Neighbor is an uncached machine (could bridge an undiscovered island or controller)
                     can_incremental = false;
                     break;
                 }
@@ -669,7 +627,6 @@ impl NetworkGraph {
                         }
                     }
                 } else {
-                    // Isolated placement touching no cached network — no cache invalidation needed!
                     return;
                 }
             }
@@ -678,8 +635,6 @@ impl NetworkGraph {
         self.invalidate_near(&coord);
     }
 
-    /// Removes a machine at `coord`, cleans up any wireless links touching it,
-    /// and invalidates affected network caches.
     pub fn remove_machine(&mut self, coord: &BlockCoord) -> Option<NetworkMachineData> {
         let removed = self.machines.remove(coord);
         self.controllers_index.remove(coord);
@@ -731,7 +686,6 @@ impl NetworkGraph {
         self.machines.get_mut(coord)
     }
 
-    /// Links a wireless transmitter coordinate to a wireless receiver coordinate and invalidates caches.
     pub fn set_wireless_link(&mut self, transmitter: BlockCoord, receiver: BlockCoord) {
         if transmitter == receiver {
             return;
@@ -754,7 +708,6 @@ impl NetworkGraph {
         self.invalidate_near(&receiver);
     }
 
-    /// Removes a wireless link originating at `transmitter` and invalidates caches.
     pub fn remove_wireless_link(&mut self, transmitter: &BlockCoord) -> Option<BlockCoord> {
         let old = self.wireless_links.remove(transmitter);
         self.invalidate_near(transmitter);
@@ -770,28 +723,23 @@ impl NetworkGraph {
         old
     }
 
-    /// Returns all placed `Controller` coordinates in O(C).
     pub fn controllers(&self) -> Vec<BlockCoord> {
         self.controllers_index.iter().copied().collect()
     }
 
-    /// Returns the cached `NetworkRoot` for `controller` if already discovered.
     pub fn get_cached_root(&self, controller: &BlockCoord) -> Option<&NetworkRoot> {
         self.roots_cache.get(controller)
     }
 
-    /// Returns the controller owning `coord` according to the reverse lookup cache.
     pub fn controller_for_node(&self, coord: &BlockCoord) -> Option<&BlockCoord> {
         self.node_to_controller.get(coord).and_then(ControllerList::first)
     }
 
-    /// Returns the cached `NetworkRoot` for `controller`, discovering and caching it if absent.
     pub fn get_or_discover_root(&mut self, controller: &BlockCoord) -> Option<&NetworkRoot> {
         let limit = self.max_nodes;
         self.get_or_discover_root_with_limit(controller, limit)
     }
 
-    /// Returns the cached `NetworkRoot` for `controller`, discovering it with `max_nodes` if absent.
     pub fn get_or_discover_root_with_limit(
         &mut self,
         controller: &BlockCoord,
@@ -810,7 +758,6 @@ impl NetworkGraph {
         self.roots_cache.get(controller)
     }
 
-    /// Forces a fresh BFS discovery for `controller` and updates both caches.
     pub fn rebuild_root(
         &mut self,
         controller: &BlockCoord,
@@ -824,8 +771,6 @@ impl NetworkGraph {
         self.roots_cache.get(controller)
     }
 
-    /// Invalidates all cached networks that contain or touch `coord` (directly, via 6-way
-    /// adjacency, via wireless links, or via conflict lists).
     pub fn invalidate_near(&mut self, coord: &BlockCoord) {
         let mut affected_controllers: FxHashSet<BlockCoord> = FxHashSet::default();
 
@@ -869,7 +814,6 @@ impl NetworkGraph {
         }
     }
 
-    /// Clears all cached network roots and the reverse node-to-controller index.
     pub fn clear_dirty(&mut self) {
         self.dirty_machines.clear();
         self.deleted_machines.clear();
@@ -880,8 +824,6 @@ impl NetworkGraph {
         self.node_to_controller.clear();
     }
 
-    /// Sums `power_stored` and `power_capacity` across all `PowerNode`s on `controller`'s network
-    /// and updates the cached `NetworkRoot`. Returns `(stored, capacity)`.
     pub fn aggregate_network_power(&mut self, controller: &BlockCoord) -> (i64, i64) {
         if self.get_or_discover_root(controller).is_none() {
             return (0, 0);
@@ -906,8 +848,6 @@ impl NetworkGraph {
         (total_stored, total_capacity)
     }
 
-    /// Atomically deducts `amount` power across `controller`'s `PowerNode`s if sufficient power
-    /// exists. Returns `true` if deducted, or `false` with no nodes modified if insufficient.
     pub fn consume_network_power(&mut self, controller: &BlockCoord, amount: i64) -> bool {
         if amount <= 0 {
             return true;
@@ -939,8 +879,6 @@ impl NetworkGraph {
         true
     }
 
-    /// Deposits up to `amount` power into `controller`'s `PowerNode`s up to each node's
-    /// `power_capacity`. Returns the total power accepted.
     pub fn add_network_power(&mut self, controller: &BlockCoord, amount: i64) -> i64 {
         if amount <= 0 {
             return 0;
@@ -976,12 +914,6 @@ impl NetworkGraph {
         accepted
     }
 
-    /// Computes power pushed from all `PowerOutlet` and `LinePowerOutlet` nodes on `controller`'s
-    /// network along each outlet's `facing` direction (distance 1 for `PowerOutlet`, up to
-    /// `max_distance` for `LinePowerOutlet`) at `power_rate`, deducting pushed power from the
-    /// network's `PowerNode`s.
-    ///
-    /// Returns a list of `(target_coord, energy_pushed)` pairs.
     pub fn tick_power_outlets(&mut self, controller: &BlockCoord) -> Vec<(BlockCoord, i64)> {
         let (mut available, _) = self.aggregate_network_power(controller);
         if available <= 0 {
@@ -995,7 +927,6 @@ impl NetworkGraph {
 
         let mut deliveries: Vec<(BlockCoord, i64)> = Vec::new();
 
-        // Point PowerOutlets: push to the single adjacent block in `facing`.
         for outlet_coord in power_outlets {
             if available <= 0 {
                 break;
@@ -1015,7 +946,6 @@ impl NetworkGraph {
             }
         }
 
-        // LinePowerOutlets: scan along `facing` from distance 1..=max_distance.
         for outlet_coord in line_power_outlets {
             if available <= 0 {
                 break;
@@ -1056,9 +986,6 @@ impl NetworkGraph {
             return None;
         }
 
-        // If `target` is a placed machine in this graph:
-        // - Skip network-propagating blocks (mirrors `!(slimefunItem instanceof NetworkObject)`).
-        // - For non-network machines with an energy buffer, cap by remaining capacity and charge them.
         if let Some(target_machine) = self.machines.get(target) {
             if target_machine.node_type.propagates_network() {
                 return None;
@@ -1078,7 +1005,6 @@ impl NetworkGraph {
             return Some(push);
         }
 
-        // External (non-Networks) target coordinate: deduct from network and report delivery.
         let push = rate.min(*available);
         if push <= 0 || !self.consume_network_power(controller, push) {
             return None;
@@ -1124,16 +1050,6 @@ impl NetworkGraph {
     }
 }
 
-/// Discovers the connected network rooted at `controller_coord` using BFS across:
-/// 1. 6-way adjacent neighbors where `NodeType::propagates_network()` is true
-///    (plus attached non-propagating hanging leaves `HangingGrid` / `SwitchingMonitor`, which do
-///    not count toward `max_nodes` and do not propagate further).
-/// 2. Active `wireless_links` from `WirelessTransmitter` (same-dimension only) or
-///    `AdvancedWirelessTransmitter` (same-dimension and cross-dimension) to a placed
-///    `WirelessReceiver`.
-///
-/// Additional `Controller` blocks encountered during traversal are recorded in
-/// `NetworkRoot::conflicting_controllers` and are not traversed through.
 pub fn discover_network(
     graph: &NetworkGraph,
     controller_coord: &BlockCoord,
@@ -1160,7 +1076,6 @@ pub fn discover_network(
     let use_subchunks = !graph.subchunks.is_empty() && graph.subchunks.len() <= graph.machines.len();
     root.nodes.reserve(est);
 
-    // Per-subchunk 4096-bit visited bitset (`[u64; 64]` = 512 bytes, L1-cache resident!)
     let mut visited_bits: FxHashMap<(super::types::DimKey, i32, i32, i32), [u64; 64]> =
         FxHashMap::with_capacity_and_hasher(graph.subchunks.len().max(4), Default::default());
 
@@ -1173,7 +1088,6 @@ pub fn discover_network(
     }
     queue.push_back((ctrl, controller_machine.node_type));
 
-    // Cache the most recently accessed subchunk grid to avoid repeated FxHashMap probes on intra-chunk neighbors
     let mut cached_ck: Option<(super::types::DimKey, i32, i32, i32)> = None;
     let mut cached_grid: Option<&SubchunkGrid> = None;
 
@@ -1306,7 +1220,7 @@ mod tests {
         let monitor = coord(2, 64, 0);
         let grid = coord(1, 65, 0);
         let hanging = coord(1, 66, 0);
-        let storage = coord(3, 64, 0); // non-propagating, should not be part of network
+        let storage = coord(3, 64, 0);
         let disconnected = coord(10, 64, 0);
 
         graph.place_machine(machine(ctrl.clone(), "NTW_CONTROLLER", NodeType::Controller));
@@ -1337,7 +1251,6 @@ mod tests {
         assert_eq!(root.controller, ctrl);
         assert!(!root.truncated);
         assert!(!root.has_conflict());
-        // Controller + Bridge + StorageMonitor + Grid = 4 counted; HangingGrid is uncounted leaf.
         assert_eq!(root.counted_nodes, 4);
         assert_eq!(root.nodes.len(), 5);
         assert!(root.contains(&hanging));
@@ -1345,7 +1258,7 @@ mod tests {
         assert!(!root.contains(&disconnected));
         assert_eq!(root.bridges, vec![bridge]);
         assert_eq!(root.storage_monitors, vec![monitor]);
-        assert_eq!(root.grids.len(), 2); // Grid + HangingGrid
+        assert_eq!(root.grids.len(), 2);
     }
 
     #[test]
@@ -1383,7 +1296,6 @@ mod tests {
         let root = discover_network(&graph, &ctrl1, 100);
         assert!(root.has_conflict());
         assert_eq!(root.conflicting_controllers, vec![ctrl2.clone()]);
-        // Should not add ctrl2 or traverse through it to behind_ctrl2.
         assert!(!root.contains(&ctrl2));
         assert!(!root.contains(&behind_ctrl2));
     }
@@ -1444,12 +1356,9 @@ mod tests {
         graph.set_wireless_link(tx_adv.clone(), rx_nether_ok.clone());
 
         let root = discover_network(&graph, &ctrl, 100);
-        // Basic wireless bridges same-dim receiver and continues BFS to cell_same.
         assert!(root.contains(&rx_same));
         assert!(root.contains(&cell_same));
-        // Basic wireless does NOT bridge cross-dimension.
         assert!(!root.contains(&rx_nether_blocked));
-        // Advanced wireless bridges cross-dimension and continues BFS in the Nether.
         assert!(root.contains(&rx_nether_ok));
         assert!(root.contains(&cell_nether));
         assert_eq!(root.cells.len(), 2);
@@ -1461,8 +1370,8 @@ mod tests {
         let ctrl = coord(0, 64, 0);
         let pn1 = coord(1, 64, 0);
         let pn2 = coord(-1, 64, 0);
-        let outlet = coord(0, 64, 1); // facing South -> targets (0, 64, 2)
-        let line_outlet = coord(0, 65, 0); // facing East -> targets (1..=3, 65, 0)
+        let outlet = coord(0, 64, 1);
+        let line_outlet = coord(0, 65, 0);
 
         graph.place_machine(machine(ctrl.clone(), "NTW_CONTROLLER", NodeType::Controller));
 
@@ -1491,26 +1400,17 @@ mod tests {
         m_line.max_distance = 3;
         graph.place_machine(m_line);
 
-        // Initial aggregate: 400 + 200 = 600 / 3000.
         assert_eq!(graph.aggregate_network_power(&ctrl), (600, 3000));
 
-        // Atomic consume fails when exceeding available power (no partial deduction).
         assert!(!graph.consume_network_power(&ctrl, 700));
         assert_eq!(graph.aggregate_network_power(&ctrl), (600, 3000));
 
-        // Deposit 500 -> accepted 500, total 1100.
         assert_eq!(graph.add_network_power(&ctrl, 500), 500);
         assert_eq!(graph.aggregate_network_power(&ctrl), (1100, 3000));
 
-        // Consume 500 -> succeeds, total 600.
         assert!(graph.consume_network_power(&ctrl, 500));
         assert_eq!(graph.aggregate_network_power(&ctrl), (600, 3000));
 
-        // Tick outlets:
-        // - PowerOutlet pushes 250 to (0,64,2) -> remaining 350
-        // - LinePowerOutlet pushes 150 to (1,65,0) -> remaining 200
-        // - LinePowerOutlet pushes 150 to (2,65,0) -> remaining 50
-        // - LinePowerOutlet pushes 50 to (3,65,0) -> remaining 0
         let deliveries = graph.tick_power_outlets(&ctrl);
         assert_eq!(
             deliveries,
@@ -1523,7 +1423,6 @@ mod tests {
         );
         assert_eq!(graph.aggregate_network_power(&ctrl), (0, 3000));
 
-        // Deposit more than remaining capacity (3500 into 3000 capacity) -> capped at 3000.
         assert_eq!(graph.add_network_power(&ctrl, 3500), 3000);
         assert_eq!(graph.aggregate_network_power(&ctrl), (3000, 3000));
     }
@@ -1547,7 +1446,6 @@ mod tests {
         assert_eq!(graph.controller_for_node(&bridge1), Some(&ctrl1));
         assert_eq!(graph.controller_for_node(&bridge2), Some(&ctrl2));
 
-        // Placing a new block adjacent to bridge1 incrementally attaches in O(1) without invalidating ctrl1 or ctrl2.
         let new_cell = coord(2, 64, 0);
         graph.place_machine(machine(new_cell.clone(), "NTW_CELL", NodeType::Cell));
 
@@ -1557,20 +1455,17 @@ mod tests {
         assert!(graph.get_cached_root(&ctrl2).is_some());
         assert_eq!(graph.controller_for_node(&bridge2), Some(&ctrl2));
 
-        // Removing new_cell invalidates ctrl1 while keeping ctrl2 cached.
         graph.remove_machine(&new_cell);
         assert!(graph.get_cached_root(&ctrl1).is_none());
         assert!(graph.controller_for_node(&bridge1).is_none());
         assert!(graph.get_cached_root(&ctrl2).is_some());
         assert_eq!(graph.controller_for_node(&bridge2), Some(&ctrl2));
 
-        // Re-placing and re-discovering ctrl1 includes new_cell.
         graph.place_machine(machine(new_cell.clone(), "NTW_CELL", NodeType::Cell));
         let root1 = graph.get_or_discover_root(&ctrl1).unwrap();
         assert!(root1.contains(&new_cell));
         assert_eq!(graph.controller_for_node(&new_cell), Some(&ctrl1));
 
-        // invalidate_all clears both.
         graph.invalidate_all();
         assert!(graph.get_cached_root(&ctrl1).is_none());
         assert!(graph.get_cached_root(&ctrl2).is_none());
@@ -1595,13 +1490,11 @@ mod tests {
         assert_eq!(diamond_flow.net_delta(), 48);
         assert_eq!(tracker.get_flows(&ctrl1).len(), 2);
 
-        // Deadline GC removes only stale record (diamond at 1_200, age 800 > 500; iron at 1_500, age 500 <= 500).
         let removed = tracker.gc(100, 500, 2_000);
         assert_eq!(removed, 1);
         assert!(tracker.get_flow(&ctrl1, &diamond).is_none());
         assert!(tracker.get_flow(&ctrl1, &iron).is_some());
 
-        // Threshold GC clears ctrl2 when event_count exceeds threshold.
         for i in 0..5 {
             tracker.record_in(&ctrl2, diamond.clone(), 1, 2_000 + i);
         }
@@ -1609,7 +1502,6 @@ mod tests {
         let removed2 = tracker.gc(4, 10_000, 2_010);
         assert_eq!(removed2, 1);
         assert!(tracker.get_flows(&ctrl2).is_empty());
-        // ctrl1 has event_count 3 <= 4 and age 510 <= 10_000, so it survives.
         assert_eq!(tracker.get_flows(&ctrl1).len(), 1);
     }
 }

@@ -1,21 +1,4 @@
 #!/usr/bin/env python3
-"""
-Akai (Horizon 26.3) Automated Live-Server E2E Test Suite.
-
-Covers:
-  Stage 1: Isolated horizon-server smoke test (.hmod load, akai.toml, SQLite WAL,
-           /akai status, /akai reload zh_cn/en_us + invalid TOML rollback, restart).
-  Stage 2: --headless dual-bot E2E (BotAlice & BotBob) via horizon-ctl:
-           Teleport Suite (home, warp permissions, TPA/tpahere/tptoggle, RTP, back)
-           and QuickVillager (pickup/place, NBT/Lore, vehicle placement).
-  Stage 3: --offscreen container UI E2E (optional --with-offscreen):
-           QuickShulker open, Shift-click anti-duplication conservation,
-           source-slot lock, excluded blocks regression (furnace/hopper).
-  Stage 4: Optional horizon-bots stress test (--with-bots).
-
-Follows Sayayai/horizonarm/自动化测试.md isolation and CLI conventions.
-Run `--self-test` to validate harness logic without launching real Horizon binaries.
-"""
 
 from __future__ import annotations
 
@@ -43,11 +26,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-
-# ---------------------------------------------------------------------------
-# Data models & reporting
-# ---------------------------------------------------------------------------
-
 @dataclass
 class CaseResult:
     stage: str
@@ -56,7 +34,6 @@ class CaseResult:
     duration_s: float
     detail: str = ""
     skipped: bool = False
-
 
 class TestRunner:
     def __init__(self, report_path: Path | None = None) -> None:
@@ -100,17 +77,10 @@ class TestRunner:
             print(f"JSON report written to: {self.report_path}")
         return 0 if failed == 0 else 1
 
-
 class SkipCase(Exception):
     pass
 
-
-# ---------------------------------------------------------------------------
-# Isolation, .hmod packaging & native server engine export
-# ---------------------------------------------------------------------------
-
 def build_isolated_env(work_dir: Path) -> dict[str, str]:
-    """Construct isolated Horizon environment variables per 自动化测试.md §2.2."""
     for sub in ("home", "launcher", "data", "config", "game", "server", "logs"):
         (work_dir / sub).mkdir(parents=True, exist_ok=True)
 
@@ -128,9 +98,7 @@ def build_isolated_env(work_dir: Path) -> dict[str, str]:
     )
     return env
 
-
 def pack_hmod(akai_src: Path, out_hmod: Path) -> Path:
-    """Pack source-only .hmod archive matching scripts/pack-hmod.sh."""
     out_hmod.parent.mkdir(parents=True, exist_ok=True)
     entries: list[tuple[Path, str]] = []
     for fixed in ("horizon-mod.toml", "Cargo.toml", "README.md"):
@@ -151,18 +119,12 @@ def pack_hmod(akai_src: Path, out_hmod: Path) -> Path:
             zf.write(abs_path, arcname=arcname)
     return out_hmod
 
-
 def build_native_server_engine(
     akai_src: Path,
     server_sdk: Path,
     out_engine_dir: Path,
     stage_root: Path | None = None,
 ) -> Path:
-    """Compile Akai as a Horizon native server dylib against a prebuilt server SDK.
-
-    Horizon native mods are loaded by the SDK's dynamic `horizon-engine` via
-    `native-mods.json` and `<engine_dir>/horizon-native-mods/<id>/`, not from `server/mods/*.hmod`.
-    """
     prebuilt_path = server_sdk / "horizon-prebuilt.json"
     template_path = server_sdk / "native_mod_entry.rs.template"
     if not prebuilt_path.is_file() or not template_path.is_file():
@@ -202,7 +164,6 @@ def build_native_server_engine(
         if sub_dir.is_dir():
             shutil.copytree(sub_dir, stage / sub_name)
 
-    # Stage Cargo.toml as dylib without source horizon-mod-api (supplied via SDK --extern)
     cargo_lines: list[str] = []
     in_dev = False
     for line in (akai_src / "Cargo.toml").read_text(encoding="utf-8").splitlines():
@@ -219,7 +180,6 @@ def build_native_server_engine(
         cargo_lines.append(line)
     (stage / "Cargo.toml").write_text("\n".join(cargo_lines) + "\n", encoding="utf-8")
 
-    # Generate __horizon_entry.rs
     template = template_path.read_text(encoding="utf-8")
     entry = (
         template
@@ -323,11 +283,6 @@ os.execv(rustc, [rustc, *rest])
             shutil.copytree(sub_dir, mod_pkg / sub_name)
     return out_engine_dir / "horizon-engine"
 
-
-# ---------------------------------------------------------------------------
-# Server process controller
-# ---------------------------------------------------------------------------
-
 class HorizonServerProcess:
     def __init__(
         self,
@@ -376,7 +331,6 @@ class HorizonServerProcess:
                     f"horizon-server init failed (rc={res.returncode}): {res.stderr.strip() or res.stdout.strip()}"
                 )
 
-        # Configure panel disabled (avoid port 8130 collisions), peaceful (avoid flat-world slime hits during warmup), native engine & resources
         cfg_pairs = ["panel.bind=", "world.difficulty=peaceful"]
         if self.engine_path:
             cfg_pairs.append(f"engine.path={self.engine_path}")
@@ -407,7 +361,6 @@ class HorizonServerProcess:
         self._reader_thread = threading.Thread(target=self._drain_stdout, daemon=True)
         self._reader_thread.start()
         self.wait_for_log(r"(Done \(|Listening on|Server started)", timeout=ready_timeout, since=start_cursor)
-        # Allow server_started hooks to finish opening SQLite / writing initial state
         time.sleep(0.5)
 
     def _drain_stdout(self) -> None:
@@ -418,7 +371,6 @@ class HorizonServerProcess:
                 self.logs.append(clean)
 
     def exec_command(self, cmd: str, timeout: float = 15.0) -> str:
-        """Execute a console command via `horizon-server cmd` and return its reply."""
         tokens = shlex.split(cmd.lstrip("/"))
         full_cmd = [str(self.server_bin), "--dir", str(self.server_dir), "cmd", *tokens]
         res = subprocess.run(full_cmd, env=self.env, capture_output=True, text=True, timeout=timeout)
@@ -429,7 +381,6 @@ class HorizonServerProcess:
         return out
 
     def send_command(self, cmd: str) -> int:
-        """Execute a console command and return the log cursor prior to execution."""
         with self._lock:
             cursor = len(self.logs)
         try:
@@ -481,11 +432,6 @@ class HorizonServerProcess:
                 except Exception:
                     self.proc.kill()
         self.proc = None
-
-
-# ---------------------------------------------------------------------------
-# horizon-ctl client wrapper
-# ---------------------------------------------------------------------------
 
 class HorizonBotClient:
     def __init__(
@@ -543,8 +489,6 @@ class HorizonBotClient:
         if self.offscreen:
             self._ctl("wait-for", "loaded", "--timeout", str(int(connect_timeout)), timeout=connect_timeout + 15.0)
         else:
-            # In --headless mode there is no renderer, so `terrain_loading` never clears for
-            # `wait-for loaded`; poll `status` until screen=="playing" and server.joined/loaded.
             deadline = time.monotonic() + connect_timeout
             last_status: dict[str, Any] = {}
             while time.monotonic() < deadline:
@@ -605,11 +549,6 @@ class HorizonBotClient:
         finally:
             self.launched = False
 
-
-# ---------------------------------------------------------------------------
-# Pure helper assertions (also covered by --self-test)
-# ---------------------------------------------------------------------------
-
 def verify_sqlite_wal(db_path: Path) -> dict[str, Any]:
     if not db_path.is_file():
         raise AssertionError(f"Expected SQLite database not found: {db_path}")
@@ -631,9 +570,7 @@ def verify_sqlite_wal(db_path: Path) -> dict[str, Any]:
     finally:
         conn.close()
 
-
 def count_item_in_inventory(inv_data: Any, item_id_substr: str) -> int:
-    """Count total stack count of items matching `item_id_substr` across flexible JSON shapes."""
     if isinstance(inv_data, dict) and isinstance(inv_data.get("counts"), dict):
         return sum(
             int(cnt)
@@ -642,7 +579,6 @@ def count_item_in_inventory(inv_data: Any, item_id_substr: str) -> int:
         )
     total = 0
     if isinstance(inv_data, dict):
-        # Support {"slots": [...]} or {"items": [...]} or direct single slot dict
         if "id" in inv_data or "item" in inv_data:
             ident = str(inv_data.get("id") or inv_data.get("item") or "")
             if item_id_substr in ident:
@@ -655,9 +591,7 @@ def count_item_in_inventory(inv_data: Any, item_id_substr: str) -> int:
             total += count_item_in_inventory(entry, item_id_substr)
     return total
 
-
 def extract_xyz(state_data: dict[str, Any]) -> tuple[float, float, float]:
-    """Extract (x, y, z) from horizon-ctl state JSON."""
     player = state_data.get("player") if isinstance(state_data.get("player"), dict) else {}
     pos = (
         state_data.get("position")
@@ -670,11 +604,6 @@ def extract_xyz(state_data: dict[str, Any]) -> tuple[float, float, float]:
     if isinstance(pos, dict):
         return float(pos["x"]), float(pos["y"]), float(pos["z"])
     raise AssertionError(f"Could not extract player coordinates from state JSON: {state_data}")
-
-
-# ---------------------------------------------------------------------------
-# Stage implementations
-# ---------------------------------------------------------------------------
 
 def run_stage1_server_smoke(
     runner: TestRunner,
@@ -723,20 +652,17 @@ def run_stage1_server_smoke(
         if not re.search(r"(Akai|状态|v1|status)", status_out, re.IGNORECASE):
             raise AssertionError(f"Unexpected `/akai status` reply: {status_out!r}")
 
-        # Switch to en_us and reload
         orig = config_path.read_text(encoding="utf-8")
         config_path.write_text(orig.replace('language = "zh_cn"', 'language = "en_us"'), encoding="utf-8")
         r1 = server.exec_command("akai reload")
         if not re.search(r"Reloaded akai\.toml configuration", r1, re.IGNORECASE):
             raise AssertionError(f"Expected English reload reply, got: {r1!r}")
 
-        # Inject invalid TOML and verify safe rollback (still en_us)
         config_path.write_text("[[broken toml =\n", encoding="utf-8")
         r2 = server.exec_command("akai reload")
         if not re.search(r"(failed|error|失败|回滚|invalid|preserved|保持)", r2, re.IGNORECASE):
             raise AssertionError(f"Expected invalid TOML error reply, got: {r2!r}")
 
-        # Restore zh_cn and reload
         config_path.write_text(orig, encoding="utf-8")
         r3 = server.exec_command("akai reload")
         if not re.search(r"已重新加载 akai\.toml 配置文件", r3):
@@ -753,7 +679,6 @@ def run_stage1_server_smoke(
 
     runner.run_case("stage1", "Graceful server restart preserves SQLite WAL", test_graceful_restart)
 
-
 def run_stage2_headless_bots(
     runner: TestRunner,
     server: HorizonServerProcess,
@@ -762,7 +687,6 @@ def run_stage2_headless_bots(
 ) -> None:
     print("\n=== Stage 2: --headless Dual-Bot E2E (Teleport Suite + QuickVillager) ===")
 
-    # Grant Alice OP for warp/summon setup while keeping Bob non-OP to verify permissions
     server.send_command(f"op {alice.name}")
     server.send_command(f"deop {bob.name}")
     time.sleep(0.5)
@@ -777,7 +701,7 @@ def run_stage2_headless_bots(
         time.sleep(0.6)
         x_before, _, z_before = extract_xyz(alice.state())
         alice.command("home base")
-        time.sleep(4.0)  # allow default warmup if enabled
+        time.sleep(4.0)
         x_after, _, z_after = extract_xyz(alice.state())
         alice.command("delhome base")
         dist = ((x_before - x_after) ** 2 + (z_before - z_after) ** 2) ** 0.5
@@ -790,11 +714,9 @@ def run_stage2_headless_bots(
     def test_warp_permissions() -> str:
         alice.command("setwarp plaza")
         time.sleep(0.4)
-        # Bob (non-creator, non-OP) should not delete Alice's warp
         server.send_command(f"execute as {bob.name} run delwarp plaza")
         time.sleep(0.5)
         alice.command("warps")
-        # Alice (creator) deletes warp
         alice.command("delwarp plaza")
         time.sleep(0.4)
         return "creator set/delwarp & non-creator protection exercised"
@@ -814,7 +736,6 @@ def run_stage2_headless_bots(
         dist = ((ax - bx) ** 2 + (az - bz) ** 2) ** 0.5
         if dist > 6.0:
             raise AssertionError(f"Expected Bob near Alice after /tpaccept, distance={dist:.1f}")
-        # Test /tptoggle & /tpdeny path
         alice.command("tptoggle")
         time.sleep(0.3)
         bob.command(f"tpa {alice.name}")
@@ -860,7 +781,6 @@ def run_stage2_headless_bots(
             raise AssertionError(f"Summoned villager not visible in entities() response: {str(ent_data)[:160]}")
         villagers.sort(key=lambda e: float(e.get("distance", 1e9)))
         villager_id = villagers[0]["id"]
-        # Hold sneak, aim at the nearest villager entity, and right-click
         alice._ctl("key", "shift", "down")
         alice._ctl("wait", "4")
         try:
@@ -945,7 +865,6 @@ def run_stage2_headless_bots(
 
     runner.run_case("stage2", "QuickVillager: Shift+right-click zombie_villager pickup", test_quick_zombie_villager_summon)
 
-
 def _mc_enc_varint(v: int) -> bytes:
     if v < 0:
         v &= 0xFFFFFFFF
@@ -959,7 +878,6 @@ def _mc_enc_varint(v: int) -> bytes:
             out.append(b)
             break
     return bytes(out)
-
 
 def _mc_dec_varint(buf: bytes, off: int = 0) -> tuple[int, int]:
     val = 0
@@ -975,19 +893,15 @@ def _mc_dec_varint(buf: bytes, off: int = 0) -> tuple[int, int]:
         val -= 1 << 32
     return val, off
 
-
 def _mc_enc_str(s: str) -> bytes:
     b = s.encode("utf-8")
     return _mc_enc_varint(len(b)) + b
-
 
 def _mc_dec_str(buf: bytes, off: int = 0) -> tuple[str, int]:
     n, off = _mc_dec_varint(buf, off)
     return buf[off : off + n].decode("utf-8", errors="replace"), off + n
 
-
 class MC263ProtocolClient:
-    """Minimal Minecraft 26.3 (protocol 777) offline TCP client for live Servux & Syncmatica E2E."""
 
     def __init__(self, host: str, port: int) -> None:
         self.host = host
@@ -1047,22 +961,22 @@ class MC263ProtocolClient:
         self.send_packet(0, _mc_enc_str(name) + uid.bytes)
         while True:
             pid, body = self.recv_packet(timeout=10.0)
-            if pid == 3:  # LOGIN_COMPRESSION
+            if pid == 3:
                 self.comp_threshold, _ = _mc_dec_varint(body, 0)
-            elif pid == 2:  # LOGIN_FINISHED
-                self.send_packet(3)  # LOGIN_ACKNOWLEDGED
+            elif pid == 2:
+                self.send_packet(3)
                 break
             elif pid == 0:
                 raise RuntimeError(f"Login disconnected: {body!r}")
         while True:
             pid, body = self.recv_packet(timeout=10.0)
-            if pid == 15:  # SELECT_KNOWN_PACKS
+            if pid == 15:
                 self.send_packet(7, _mc_enc_varint(0))
-            elif pid == 4:  # KEEP_ALIVE
+            elif pid == 4:
                 self.send_packet(4, body)
-            elif pid == 5:  # PING
+            elif pid == 5:
                 self.send_packet(5, body)
-            elif pid == 3:  # FINISH_CONFIGURATION
+            elif pid == 3:
                 self.send_packet(3)
                 break
             elif pid == 2:
@@ -1080,11 +994,11 @@ class MC263ProtocolClient:
                 pid, body = self.recv_packet(timeout=rem)
             except socket.timeout:
                 break
-            if pid == 45:  # Play KEEP_ALIVE
+            if pid == 45:
                 self.send_packet(28, body)
-            elif pid == 62:  # Play PING
+            elif pid == 62:
                 self.send_packet(45, body)
-            elif pid == 24:  # Play CUSTOM_PAYLOAD
+            elif pid == 24:
                 ch, off = _mc_dec_str(body, 0)
                 got.append((ch, body[off:]))
         return got
@@ -1094,7 +1008,6 @@ class MC263ProtocolClient:
             self.sock.close()
         except Exception:
             pass
-
 
 def run_protocol_servux_syncmatica(
     runner: TestRunner,
@@ -1170,21 +1083,17 @@ def run_protocol_servux_syncmatica(
     finally:
         cli.close()
 
-
 def _menu_slot_item(slot_entry: dict[str, Any]) -> str:
     return str(slot_entry.get("item") or (slot_entry.get("stack") or {}).get("item") or "")
 
-
 def _menu_slot_count(slot_entry: dict[str, Any]) -> int:
     return int(slot_entry.get("count") or (slot_entry.get("stack") or {}).get("count") or 0)
-
 
 def _find_menu_slot(menu_json: dict[str, Any], item_exact: str) -> int | None:
     for s in menu_json.get("slots", []):
         if _menu_slot_item(s) == item_exact:
             return int(s["slot"])
     return None
-
 
 def run_stage3_offscreen_quickshulker(
     runner: TestRunner,
@@ -1207,7 +1116,6 @@ def run_stage3_offscreen_quickshulker(
     time.sleep(0.8)
 
     def test_shulker_interactive_and_antidupe() -> str:
-        # 1. Open shulker box from hand (slot 1)
         ui_bot._ctl("select", "1")
         ui_bot._ctl("wait", "2")
         ui_bot._ctl("mouse", "right", "click")
@@ -1219,7 +1127,6 @@ def run_stage3_offscreen_quickshulker(
         if d_slot is None or red_slot is None or src_slot is None:
             raise AssertionError(f"Expected items missing in menu: {menu1.get('slots')}")
 
-        # 2. Shift-click diamonds INTO container (Horizon container slots are >= 100)
         ui_bot.click_slot(d_slot, shift=True)
         ui_bot._ctl("wait", "4")
         menu2 = ui_bot.ctl_json("menu")
@@ -1228,7 +1135,6 @@ def run_stage3_offscreen_quickshulker(
             raise AssertionError(f"Diamonds did not move into shulker container slots >=100: {menu2.get('slots')}")
         ui_bot.screenshot(work_dir / "logs" / "stage3_shulker_with_diamonds.png")
 
-        # 3. Anti-nesting: red_shulker_box MUST NOT enter container
         ui_bot.click_slot(red_slot, shift=True)
         ui_bot._ctl("wait", "4")
         menu3 = ui_bot.ctl_json("menu")
@@ -1236,7 +1142,6 @@ def run_stage3_offscreen_quickshulker(
         if nested:
             raise AssertionError(f"Anti-nesting violated: {nested}")
 
-        # 4. Source-slot lock: source shulker_box MUST remain locked
         ui_bot.click_slot(src_slot, shift=True)
         ui_bot._ctl("wait", "4")
         menu4 = ui_bot.ctl_json("menu")
@@ -1244,7 +1149,6 @@ def run_stage3_offscreen_quickshulker(
         if not src_after or _menu_slot_item(src_after) != "minecraft:shulker_box":
             raise AssertionError(f"Source-slot lock violated: {src_after}")
 
-        # 5. Close -> verify NBT persistence (0 loose diamonds) -> reopen via INVENTORY right-click
         ui_bot.close_screen()
         ui_bot._ctl("wait", "4")
         if count_item_in_inventory(ui_bot.inventory(), "diamond") != 0:
@@ -1265,7 +1169,6 @@ def run_stage3_offscreen_quickshulker(
         if d_out is None:
             raise AssertionError(f"Persisted 16 diamonds missing after reopen: {reopen_container}")
 
-        # 6. Shift-click diamonds back OUT -> close -> verify 16 diamonds conserved
         ui_bot.click_slot(d_out, shift=True)
         ui_bot._ctl("wait", "4")
         ui_bot.close_screen()
@@ -1278,7 +1181,6 @@ def run_stage3_offscreen_quickshulker(
     runner.run_case("stage3", "QuickShulker: open, anti-nesting, source-lock, persistence & anti-dupe", test_shulker_interactive_and_antidupe)
 
     def test_workstations_and_excluded_blocks() -> str:
-        # Crafting table (slot 4) & Ender chest (slot 5) open native screens
         ui_bot._ctl("select", "4")
         ui_bot._ctl("wait", "2")
         ui_bot._ctl("mouse", "right", "click")
@@ -1299,7 +1201,6 @@ def run_stage3_offscreen_quickshulker(
         if scr_ec.get("screen") != "container":
             raise AssertionError(f"ender_chest did not open container screen: {scr_ec}")
 
-        # Excluded blocks (furnace slot 6, hopper slot 7) must stay on playing screen
         for slot_num, name in ((6, "furnace"), (7, "hopper")):
             ui_bot._ctl("select", str(slot_num))
             ui_bot._ctl("wait", "2")
@@ -1311,7 +1212,6 @@ def run_stage3_offscreen_quickshulker(
         return "crafting_table & ender_chest opened; furnace & hopper excluded"
 
     runner.run_case("stage3", "QuickShulker: workstations open & furnace/hopper excluded regression", test_workstations_and_excluded_blocks)
-
 
 def run_stage4_bots_stress(
     runner: TestRunner,
@@ -1344,11 +1244,6 @@ def run_stage4_bots_stress(
         return f"{bot_count} bots x {seconds}s passed (report: {report})"
 
     runner.run_case("stage4", f"horizon-bots ({bot_count} bots, {seconds}s mixed)", test_stress)
-
-
-# ---------------------------------------------------------------------------
-# Self-test (runs cleanly in any Python 3 environment without Horizon binaries)
-# ---------------------------------------------------------------------------
 
 def run_self_test(akai_src: Path | None) -> int:
     print("=== Running Akai E2E Harness Self-Test ===")
@@ -1408,11 +1303,6 @@ def run_self_test(akai_src: Path | None) -> int:
 
     return runner.summary()
 
-
-# ---------------------------------------------------------------------------
-# Main CLI
-# ---------------------------------------------------------------------------
-
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Akai (Horizon 26.3) Live-Server Automated E2E Suite")
     p.add_argument("--self-test", action="store_true", help="Validate E2E harness logic locally without Horizon binaries")
@@ -1434,7 +1324,6 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--log-out", type=Path, default=None, help="Path to dump captured horizon-server stdout/stderr log")
     p.add_argument("--report", type=Path, default=None, help="Path to write JSON test report")
     return p.parse_args()
-
 
 def main() -> int:
     args = parse_args()
@@ -1469,7 +1358,6 @@ def main() -> int:
     mods_dir = server_dir / "mods"
     mods_dir.mkdir(parents=True, exist_ok=True)
 
-    # Resolve native server engine (Horizon loads [native] mods via native-mods.json beside engine.path)
     engine_path: Path | None = None
     if args.native_engine:
         engine_path = args.native_engine.resolve()
@@ -1551,7 +1439,6 @@ def main() -> int:
             shutil.rmtree(work_dir, ignore_errors=True)
         else:
             print(f"Preserved workspace at: {work_dir}")
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

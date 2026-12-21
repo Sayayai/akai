@@ -64,7 +64,6 @@ pub struct DecodedVillagerPayload {
     pub entity_nbt: Compound,
 }
 
-/// Inspects live entity NBT recursively to ensure it does not contain another captured QuickVillager item.
 pub fn contains_nested_in_compound(map: &Compound, depth: usize) -> bool {
     if depth >= 32 {
         return true;
@@ -89,9 +88,6 @@ pub fn contains_nested_quick_villager(tag: &Tag, depth: usize) -> bool {
     }
 }
 
-/// Sanitizes captured entity NBT in place: strips world-bound transient fields and brain home/work memories,
-/// resets transient trade `specialPrice` modifiers, and preserves VillagerData, Offers, Xp, Gossips,
-/// Inventory, ConversionTime, equipment, drop_chances, and DespawnDelay.
 pub fn sanitize_entity_nbt(raw: &Compound) -> Compound {
     let mut nbt = raw.clone();
     for key in STRIP_ENTITY_KEYS {
@@ -119,8 +115,6 @@ pub fn sanitize_entity_nbt(raw: &Compound) -> Compound {
     nbt
 }
 
-/// Validates and serializes a captured villager/zombie_villager/wandering_trader into a `minecraft:player_head` ItemStack
-/// plus display name and lore lines (host-free core for testability and pre-display validation).
 pub fn encode_villager_item_core(
     head_key: mod_api::ItemKey,
     entity_type: &str,
@@ -131,9 +125,6 @@ pub fn encode_villager_item_core(
     encode_villager_item_core_with_lang(None, head_key, entity_type, raw_nbt, pickup_uid, cfg, "zh_cn")
 }
 
-/// Validates and serializes a captured villager/zombie_villager/wandering_trader into a `minecraft:player_head` ItemStack
-/// localized to the picking-up player's client language (`lang`), using native Minecraft translation
-/// components for item/block/enchantment/profession names.
 pub fn encode_villager_item_core_with_lang(
     host: Option<&dyn Host>,
     head_key: mod_api::ItemKey,
@@ -201,7 +192,6 @@ pub fn encode_villager_item_core_with_lang(
     Ok((stack, display_name, lore))
 }
 
-/// Validates and serializes a captured villager/zombie_villager/wandering_trader into a `minecraft:player_head` ItemStack.
 pub fn encode_villager_item(
     host: &dyn Host,
     entity_type: &str,
@@ -223,7 +213,6 @@ pub fn encode_villager_item(
     Ok(stack)
 }
 
-/// Extracts a `DecodedVillagerPayload` from an item stack if it is a QuickVillager token.
 pub fn decode_villager_item(stack: &ItemStack) -> Option<DecodedVillagerPayload> {
     let comps = stack.components()?.as_nbt();
     let custom = match comps.get(&"minecraft:custom_data".into()) {
@@ -335,7 +324,6 @@ mod tests {
         assert_eq!(decoded.pickup_uid, "uid-1");
         assert_eq!(get_i32(&decoded.entity_nbt, "Xp"), Some(55));
 
-        // Oversized NBT rejected
         let mut tiny_cfg = cfg.clone();
         tiny_cfg.max_nbt_bytes = 8;
         assert!(
@@ -343,7 +331,6 @@ mod tests {
                 .is_err()
         );
 
-        // Nested payload rejected
         let mut nested_raw = raw.clone();
         nested_raw.insert(PAYLOAD_ROOT_KEY.into(), Tag::Compound(Compound::new()));
         assert!(

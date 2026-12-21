@@ -4,10 +4,8 @@ use super::gui::GuiKind;
 use super::tools::NetworkStatsSummary;
 use super::types::{BlockCoord, CraftType};
 
-/// Root command aliases recognized by `parse_command_line` / `parse_command_tokens`.
 pub const NETWORKS_COMMAND_ALIASES: &[&str] = &["networks", "ntw", "netex"];
 
-/// Subcommands available to regular players.
 pub const PLAYER_SUBCOMMANDS: &[&str] = &[
     "help",
     "guide",
@@ -17,7 +15,6 @@ pub const PLAYER_SUBCOMMANDS: &[&str] = &[
     "storage",
 ];
 
-/// Additional subcommands requiring OP / admin permission.
 pub const ADMIN_SUBCOMMANDS: &[&str] = &["give", "clearcache", "debug", "reload"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,18 +67,12 @@ impl CommandParseError {
     }
 }
 
-/// Parses a full command line such as:
-/// - `/networks guide`
-/// - `/ntw give NTW_CONTROLLER 1 Alice`
-/// - `/netex debug on`
-/// - `/akai networks status`
 pub fn parse_command_line(line: &str) -> Result<NetworksCommand, CommandParseError> {
     let trimmed = line.trim().trim_start_matches('/');
     let tokens: Vec<&str> = trimmed.split_whitespace().collect();
     parse_command_tokens(&tokens)
 }
 
-/// Parses tokenized command arguments (with or without leading root alias / `akai networks`).
 pub fn parse_command_tokens(tokens: &[&str]) -> Result<NetworksCommand, CommandParseError> {
     if tokens.is_empty() {
         return Ok(NetworksCommand::Help);
@@ -201,10 +192,6 @@ pub fn parse_command_tokens(tokens: &[&str]) -> Result<NetworksCommand, CommandP
     }
 }
 
-// ---------------------------------------------------------------------------
-// Command Execution Context & Outcomes (Decoupled from mod_api)
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Debug)]
 pub struct RuntimeStatusSnapshot {
     pub network_count: usize,
@@ -317,8 +304,6 @@ impl CommandOutcome {
     }
 }
 
-/// Executes a parsed `NetworksCommand` against a read-only `CommandContext`, returning
-/// localized messages and host actions for `networks/mod.rs` to apply.
 pub fn execute_command(cmd: NetworksCommand, ctx: &CommandContext) -> CommandOutcome {
     match cmd {
         NetworksCommand::Help => CommandOutcome {
@@ -568,11 +553,6 @@ pub fn execute_command(cmd: NetworksCommand, ctx: &CommandContext) -> CommandOut
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tab-Completion Helpers
-// ---------------------------------------------------------------------------
-
-/// Suggests `/networks` subcommands matching `prefix`, filtering admin commands by `is_op`.
 pub fn suggest_subcommands(prefix: &str, is_op: bool) -> Vec<&'static str> {
     let lower = prefix.trim().to_ascii_lowercase();
     let mut out: Vec<&'static str> = PLAYER_SUBCOMMANDS
@@ -592,7 +572,6 @@ pub fn suggest_subcommands(prefix: &str, is_op: bool) -> Vec<&'static str> {
     out
 }
 
-/// Suggests NetworksExpansion item IDs matching `prefix` (case-insensitive prefix or substring).
 pub fn suggest_item_ids(prefix: &str, all_ids: &[&str]) -> Vec<String> {
     let lower = prefix.trim().to_ascii_lowercase();
     let mut prefix_matches = Vec::new();
@@ -613,7 +592,6 @@ pub fn suggest_item_ids(prefix: &str, all_ids: &[&str]) -> Vec<String> {
     prefix_matches
 }
 
-/// Full argument tab-completion for `/networks <args...>` or `/akai networks <args...>`.
 pub fn suggest_arguments(
     args_after_root: &[&str],
     is_op: bool,
@@ -671,10 +649,6 @@ pub fn suggest_arguments(
         _ => Vec::new(),
     }
 }
-
-// ---------------------------------------------------------------------------
-// Unit Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -765,7 +739,6 @@ mod tests {
         let player_ctx = sample_context(false);
         let admin_ctx = sample_context(true);
 
-        // Guide opens ExpansionGuide
         let guide_res = execute_command(NetworksCommand::Guide, &player_ctx);
         assert!(guide_res.success);
         assert!(matches!(
@@ -776,7 +749,6 @@ mod tests {
             }
         ));
 
-        // Non-OP cannot give or reload
         let denied_give = execute_command(
             NetworksCommand::Give {
                 item_id: "NTW_CONTROLLER".to_string(),
@@ -788,7 +760,6 @@ mod tests {
         assert!(!denied_give.success);
         assert_eq!(denied_give.messages[0].i18n_key, "networks.error.no_permission");
 
-        // OP can give
         let ok_give = execute_command(
             NetworksCommand::Give {
                 item_id: "NTW_CONTROLLER".to_string(),
@@ -807,7 +778,6 @@ mod tests {
             }
         );
 
-        // Storage info for player, storage reduce for OP
         assert!(execute_command(NetworksCommand::Storage(StorageSubcommand::Info), &player_ctx).success);
         assert!(!execute_command(
             NetworksCommand::Storage(StorageSubcommand::Reduce { amount: 100 }),

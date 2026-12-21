@@ -91,14 +91,12 @@ pub fn set_f32(c: &mut Compound, key: &str, val: f32) {
     c.insert(key.into(), Tag::Float(val.to_bits()));
 }
 
-/// Encode compound using Vanilla Network NBT (MC 1.20.2+ nameless root).
 pub fn encode_vanilla_net_nbt(compound: &Compound) -> Result<Vec<u8>, String> {
     Tag::Compound(compound.clone())
         .to_network_bytes()
         .map_err(|e| format!("encode vanilla net NBT: {e}"))
 }
 
-/// Decode Vanilla Network NBT compound from wire reader, advancing cursor by exact consumed bytes.
 pub fn decode_vanilla_net_nbt(reader: &mut WireReader<'_>) -> Result<Option<Compound>, String> {
     let start = reader.pos();
     let tail = reader.remaining_slice();
@@ -112,10 +110,6 @@ pub fn decode_vanilla_net_nbt(reader: &mut WireReader<'_>) -> Result<Option<Comp
     }
 }
 
-/// Encode compound using Servux 26.3 DataByteBufUtils format:
-/// `[i32_be gzLen][GZIP(named NBT with empty root name "")]`.
-/// Note: empty compounds are encoded as TAG_End (`0x00`) inside GZIP per `EmptyData.INSTANCE`,
-/// so non-null responses should always contain at least one key.
 pub fn encode_servux_nbt(compound: &Compound) -> Result<Vec<u8>, String> {
     let mut named_bytes = Vec::new();
     if compound.is_empty() {
@@ -148,8 +142,6 @@ pub fn decode_servux_data_nbt(reader: &mut WireReader<'_>) -> Result<Compound, S
     Ok(decode_servux_nbt(reader)?.unwrap_or_default())
 }
 
-/// Decode Servux 26.3 DataByteBufUtils NBT:
-/// reads `[i32_be len][bytes]`, tries GZIP -> classic named NBT, falling back to raw named NBT.
 pub fn decode_servux_nbt(reader: &mut WireReader<'_>) -> Result<Option<Compound>, String> {
     let len = reader.read_i32_be()?;
     if len <= 0 {
@@ -172,12 +164,10 @@ pub fn decode_servux_nbt(reader: &mut WireReader<'_>) -> Result<Option<Compound>
         }
         read_named_compound_root(&inflated)
     } else {
-        // DataByteBufUtils uncompressed named NBT fallback.
         read_named_compound_root(blob)
     }
 }
 
-/// Decode GZIP-compressed classic named NBT file (such as `.litematic`).
 pub fn decode_gzip_named_nbt(gz_bytes: &[u8], max_bytes: usize) -> Result<Compound, String> {
     let decoder = GzDecoder::new(gz_bytes);
     let mut inflated = Vec::new();
@@ -192,7 +182,6 @@ pub fn decode_gzip_named_nbt(gz_bytes: &[u8], max_bytes: usize) -> Result<Compou
         .ok_or_else(|| "empty TAG_End root in named NBT".to_string())
 }
 
-/// Write classic Java Named NBT root compound (`0x0A`, root UTF-8 name, payload).
 pub fn write_named_compound(
     out: &mut Vec<u8>,
     root_name: &str,
@@ -603,7 +592,6 @@ mod tests {
         assert_eq!(decoded, c);
         assert_eq!(r.remaining(), 0);
 
-        // Also test uncompressed fallback as DataByteBufUtils supports both.
         let mut raw_named = Vec::new();
         write_named_compound(&mut raw_named, "", &c).unwrap();
         let mut raw_framed = Vec::new();

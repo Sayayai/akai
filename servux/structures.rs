@@ -22,7 +22,6 @@ pub const C2S_STRUCTURES_UNREGISTER: i32 = 4;
 #[derive(Default)]
 pub struct StructuresProvider {
     registered: Mutex<HashSet<u128>>,
-    /// Player UUID -> `(dimension, map of synced (cx, cz) -> tick)`.
     sent_chunks: Mutex<HashMap<u128, (String, HashMap<(i32, i32), u64>)>>,
     tick_counter: AtomicU64,
 }
