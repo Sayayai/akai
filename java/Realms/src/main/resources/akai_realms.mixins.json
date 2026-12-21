@@ -5,7 +5,8 @@
   "compatibilityLevel": "JAVA_25",
   "client": [
     "JoinMultiplayerScreenMixin",
-    "ConnectScreenMixin"
+    "ConnectScreenMixin",
+    "ServerStatusPingerMixin"
   ],
   "injectors": {
     "defaultRequire": 1
