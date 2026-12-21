@@ -1,0 +1,11 @@
+{
+  "akai_realms.button.add_realm": "Add Realm",
+  "akai_realms.screen.title": "Add Realm Server",
+  "akai_realms.field.name": "Server Name",
+  "akai_realms.field.name_default": "Akai Realm Server",
+  "akai_realms.field.uri": "Realm URI",
+  "akai_realms.error.invalid_uri": "Invalid URI; use realm:// or realm+http://",
+  "akai_realms.error.invalid_room": "URI is missing a valid room name (at least 6 characters)",
+  "akai_realms.error.invalid_fp": "URI is missing a valid fp parameter (64 hex chars)",
+  "akai_realms.status.connecting": "Connecting via Realm hole punch..."
+}

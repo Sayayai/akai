@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "akai_realms",
+  "version": "${version}",
+  "name": "Akai Realms",
+  "description": "Connect to Akai Horizon 26.x servers behind NAT via Hysteria Realms UDP hole punching.",
+  "authors": ["Sayayai"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "dev.akai.realms.client.AkaiRealmsClient"
+    ]
+  },
+  "mixins": [
+    "akai_realms.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": ">=26.0",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}

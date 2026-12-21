@@ -4,6 +4,8 @@ pub mod info;
 pub mod quick_shulker;
 #[path = "../../quick_villager/mod.rs"]
 pub mod quick_villager;
+#[path = "../../realm/mod.rs"]
+pub mod realm;
 #[path = "../../servux/mod.rs"]
 pub mod servux;
 #[path = "../../syncmatica/mod.rs"]

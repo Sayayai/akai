@@ -219,6 +219,7 @@ pub fn register_node_commands(event: &mut RegisterNodeCommandsEvent<'_>, cfg: &A
     event.commands.extend([
         Command::op("akai status", 2).with_node(&ADMIN),
         Command::op("akai reload", 2).with_node(&RELOAD),
+        Command::op("akai realm", 2).with_node(&ADMIN),
     ]);
 
     if cfg.syncmatica.enabled {
@@ -556,6 +557,39 @@ pub fn execute_akai_subcommand(
                         ),
                     );
                 }
+            }
+        }
+        "realm" => {
+            let state = on_off(cfg.realm.enabled);
+            let status_line = i18n::fmt_for_source(
+                source,
+                "commands.realm_status",
+                &[
+                    ("state", state),
+                    ("url", &cfg.realm.rendezvous_url),
+                    ("room", &cfg.realm.room),
+                    ("target", &cfg.realm.target_addr),
+                ],
+            );
+            send_source_feedback(feedback, source, text::info(prefix, status_line));
+            if cfg.realm.room.trim().is_empty() || cfg.realm.fingerprint.trim().is_empty() {
+                send_source_feedback(
+                    feedback,
+                    source,
+                    text::error(
+                        prefix,
+                        &i18n::get_for_source(source, "commands.realm_unconfigured"),
+                    ),
+                );
+            } else if let Ok(uri) = crate::modules::realm::RealmUri::parse(&cfg.realm.rendezvous_url)
+            {
+                let share = uri.share_url(cfg.realm.room.trim(), cfg.realm.fingerprint.trim());
+                let share_line = i18n::fmt_for_source(
+                    source,
+                    "commands.realm_share_url",
+                    &[("uri", &share)],
+                );
+                send_source_feedback(feedback, source, text::success(prefix, share_line));
             }
         }
         "syncmatica" if sub2.as_deref() == Some("list") => {
