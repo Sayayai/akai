@@ -43,7 +43,16 @@ fn config_chinese_comments_roundtrip_legacy_compat_and_rollback() {
 
     let mgr = ConfigManager::load_or_create(cfg_path.clone()).expect("load_or_create");
     assert!(cfg_path.is_file());
-    assert_eq!(*mgr.snapshot(), AkaiConfig::default());
+    let snap = mgr.snapshot();
+    assert!(!snap.realm.enabled);
+    assert_eq!(snap.realm.rendezvous_url, "realm://public@realm.hy2.io");
+    assert!(snap.realm.room.starts_with("akai-"));
+    assert_eq!(snap.realm.fingerprint.len(), 64);
+
+    let mut expected_default = AkaiConfig::default();
+    expected_default.realm.room = snap.realm.room.clone();
+    expected_default.realm.fingerprint = snap.realm.fingerprint.clone();
+    assert_eq!(*snap, expected_default);
 
     let raw = fs::read_to_string(&cfg_path).expect("read akai.toml");
     for expected in [
@@ -55,6 +64,7 @@ fn config_chinese_comments_roundtrip_legacy_compat_and_rollback() {
         "Tab 状态信息显示（info/）",
         "Servux 协议支持",
         "Syncmatica 协议支持",
+        "Realm 远程联机",
         "【独立总开关】",
         "【传送总开关】",
         "是否允许在箱子/木桶/末影箱等容器界面内直接右键打开潜影盒",
@@ -64,7 +74,7 @@ fn config_chinese_comments_roundtrip_legacy_compat_and_rollback() {
     assert!(!raw.contains("language ="), "static general.language should not be emitted");
 
     let reparsed: AkaiConfig = toml::from_str(&raw).expect("reparse default toml");
-    assert_eq!(reparsed, AkaiConfig::default());
+    assert_eq!(reparsed, expected_default);
 
     fs::write(&cfg_path, "[general]\nlanguage = \"en_us\"\nmessage_prefix = \"[Test] \"\n").unwrap();
     let legacy = mgr.reload().expect("legacy reload");
@@ -123,7 +133,7 @@ fn independent_module_toggles_control_commands_and_status() {
     let mut ev = RegisterNodeCommandsEvent { commands: &mut cmds };
     register_node_commands(&mut ev, &qs_only);
     let usages: Vec<&str> = cmds.iter().map(|c| c.command.usage.as_str()).collect();
-    assert_eq!(usages, vec!["akai status", "akai reload"]);
+    assert_eq!(usages, vec!["akai status", "akai reload", "akai realm"]);
 
     let console = CommandSource::Console {
         permission: PermissionLevel::Owners,

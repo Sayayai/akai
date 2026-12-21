@@ -26,6 +26,7 @@ use db::{Database, PositionCache};
 use modules::info::InfoModule;
 use modules::quick_shulker::QuickShulkerModule;
 use modules::quick_villager::QuickVillagerModule;
+use modules::realm::RealmModule;
 use modules::servux::ServuxModule;
 use modules::syncmatica::SyncmaticaModule;
 use modules::teleport::TeleportModule;
@@ -40,6 +41,7 @@ pub struct AkaiMod {
     info: InfoModule,
     servux: Arc<ServuxModule>,
     syncmatica: Arc<SyncmaticaModule>,
+    realm: Arc<RealmModule>,
 }
 
 impl Default for AkaiMod {
@@ -54,6 +56,7 @@ impl Default for AkaiMod {
             info: InfoModule::new(),
             servux: Arc::new(ServuxModule::new()),
             syncmatica: Arc::new(SyncmaticaModule::new()),
+            realm: Arc::new(RealmModule::new()),
         }
     }
 }
@@ -99,6 +102,7 @@ struct AkaiConfigReloadListener {
     config: Arc<OnceLock<Arc<ConfigManager>>>,
     db: Arc<Mutex<Option<Arc<Database>>>>,
     position_cache: Arc<PositionCache>,
+    realm: Arc<RealmModule>,
 }
 
 impl ServerReloadListener for AkaiConfigReloadListener {
@@ -109,18 +113,20 @@ impl ServerReloadListener for AkaiConfigReloadListener {
         let holder = Arc::clone(&self.config);
         let db_holder = Arc::clone(&self.db);
         let cache = Arc::clone(&self.position_cache);
+        let realm = Arc::clone(&self.realm);
         Ok(<dyn ReloadApply>::new(move || {
             if let Some(cfg_mgr) = holder.get() {
                 match cfg_mgr.reload() {
                     Err(err) => {
                         log::warn!("[akai] `/reload` preserved previous akai.toml: {err}");
                     }
-                    Ok(_new_cfg) => {
+                    Ok(new_cfg) => {
                         if let Some(db) =
                             db_holder.lock().unwrap_or_else(|e| e.into_inner()).clone()
                         {
                             cache.reload_warps(&db);
                         }
+                        realm.on_config_reloaded(&new_cfg.realm);
                         log::info!("[akai] hot-reloaded akai.toml via `/reload`");
                     }
                 }
@@ -169,6 +175,7 @@ impl Hooks for AkaiMod {
                 config: Arc::clone(&self.config),
                 db: Arc::clone(&self.db),
                 position_cache: Arc::clone(&self.position_cache),
+                realm: Arc::clone(&self.realm),
             }),
         ) {
             log::warn!("[akai] failed to register config reload listener: {err}");
@@ -190,7 +197,7 @@ impl Hooks for AkaiMod {
         event: &mut RunModCommandEvent<'_>,
     ) -> Flow {
         let db = self.db_snapshot();
-        commands::run_mod_command(
+        let flow = commands::run_mod_command(
             host,
             self.config.get().map(|c| c.as_ref()),
             db.as_deref(),
@@ -198,7 +205,14 @@ impl Hooks for AkaiMod {
             &self.teleport,
             &self.syncmatica,
             event,
-        )
+        );
+        if event.command.literals.first().map(|s| s.as_str()) == Some("akai")
+            && event.command.literals.get(1).map(|s| s.as_str()) == Some("reload")
+        {
+            let cfg = self.current_config();
+            self.realm.on_config_reloaded(&cfg.realm);
+        }
+        flow
     }
 
     fn tab_complete(&self, host: &mut dyn ServerHost, event: &mut TabCompleteEvent<'_>) {
@@ -237,9 +251,11 @@ impl Hooks for AkaiMod {
 
         self.syncmatica
             .on_server_started(world_dir.as_deref(), &instance_dir, &cfg_mgr);
+        self.realm.on_server_started(&cfg.realm);
     }
 
     fn server_stopping(&self, host: &mut dyn ServerHost, _event: &mut ServerStoppingEvent) {
+        self.realm.on_server_stopping();
         self.teleport.on_server_stopping(host);
         self.syncmatica.on_server_stopping();
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -468,6 +484,7 @@ mod tests {
         let usages: Vec<&str> = cmds.iter().map(|c| c.command.usage.as_str()).collect();
         assert!(usages.contains(&"akai status"));
         assert!(usages.contains(&"akai reload"));
+        assert!(usages.contains(&"akai realm"));
         assert!(usages.contains(&"akai syncmatica delete <id:akai:syncmatica_id>"));
         assert!(usages.contains(&"tpa <player:player>"));
         assert!(usages.contains(&"home [name:akai:home_name]"));

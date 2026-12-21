@@ -19,6 +19,7 @@ pub struct AkaiConfig {
     pub info: InfoConfig,
     pub servux: ServuxConfig,
     pub syncmatica: SyncmaticaConfig,
+    pub realm: RealmConfig,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -454,6 +455,49 @@ impl Default for SyncmaticaConfig {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct RealmConfig {
+    pub enabled: bool,
+    pub rendezvous_url: String,
+    pub room: String,
+    pub fingerprint: String,
+    pub target_addr: String,
+    pub stun_servers: Vec<String>,
+    pub local_udp_port: u16,
+    pub heartbeat_seconds: u64,
+}
+
+impl Default for RealmConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            rendezvous_url: "realm://public@realm.hy2.io".to_string(),
+            room: String::new(),
+            fingerprint: String::new(),
+            target_addr: "127.0.0.1:25565".to_string(),
+            stun_servers: vec![
+                "stun.nextcloud.com:3478".to_string(),
+                "stun.sip.us:3478".to_string(),
+                "global.stun.twilio.com:3478".to_string(),
+            ],
+            local_udp_port: 0,
+            heartbeat_seconds: 25,
+        }
+    }
+}
+
+impl RealmConfig {
+    pub fn ensure_identity(&mut self) {
+        if self.room.trim().is_empty() {
+            self.room = crate::modules::realm::random_room_name();
+        }
+        if self.fingerprint.trim().is_empty() {
+            self.fingerprint = crate::modules::realm::random_fingerprint();
+        }
+    }
+}
+
 pub struct ConfigManager {
     path: PathBuf,
     current: RwLock<Arc<AkaiConfig>>,
@@ -468,7 +512,8 @@ impl ConfigManager {
                 .map_err(|e| format!("failed to parse config {}: {e}", path.display()))?;
             parsed.sanitized()
         } else {
-            let default_cfg = AkaiConfig::default();
+            let mut default_cfg = AkaiConfig::default();
+            default_cfg.realm.ensure_identity();
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).map_err(|e| {
                     format!("failed to create config dir {}: {e}", parent.display())
@@ -629,6 +674,15 @@ impl AkaiConfig {
         self.servux.sync_radius_padding = self.servux.sync_radius_padding.clamp(-16, 16);
         self.servux.tweaks_stackable_shulkers_max =
             self.servux.tweaks_stackable_shulkers_max.clamp(1, 99);
+        if self.realm.rendezvous_url.trim().is_empty() {
+            self.realm.rendezvous_url = "realm://public@realm.hy2.io".to_string();
+        }
+        if self.realm.target_addr.trim().is_empty() {
+            self.realm.target_addr = "127.0.0.1:25565".to_string();
+        }
+        if self.realm.heartbeat_seconds < 5 {
+            self.realm.heartbeat_seconds = 25;
+        }
         self
     }
 }
@@ -712,6 +766,9 @@ fn section_comment_zh(section: &str) -> Option<&'static str> {
         ),
         "[syncmatica]" => Some(
             "# Syncmatica 协议支持：服务端共享投影存储、文件大小与配额限制、修改/删除权限，可独立开关",
+        ),
+        "[realm]" => Some(
+            "# Realm 远程联机（Hysteria Realms UDP 打洞协议）：默认关闭；首次生成配置文件时自动生成随机房间名与随机指纹",
         ),
         _ => None,
     }
@@ -857,6 +914,15 @@ fn key_comment_zh(section: &str, key: &str) -> Option<&'static str> {
         ("[syncmatica]", "only_owner_or_op_delete") => Some("是否仅允许上传者或 OP 删除共享投影"),
         ("[syncmatica]", "only_owner_or_op_modify") => Some("是否仅允许上传者或 OP 修改共享投影位置/旋转"),
         ("[syncmatica]", "debug_packet_logging") => Some("是否输出 Syncmatica 数据包调试日志"),
+
+        ("[realm]", "enabled") => Some("【独立总开关】是否启用 Realm 内网穿透远程联机（默认关闭）"),
+        ("[realm]", "rendezvous_url") => Some("牵线/中继服务器地址（默认 realm://public@realm.hy2.io，服主可改为自建地址，测试用明文可用 realm+http://）"),
+        ("[realm]", "room") => Some("随机房间名（首次运行自动生成，请勿轻易泄露给陌生人）"),
+        ("[realm]", "fingerprint") => Some("随机连接指纹（64 位十六进制，首次运行自动生成，用于客户端鉴权与加密）"),
+        ("[realm]", "target_addr") => Some("本地 Minecraft 服务端 TCP 转发目标地址"),
+        ("[realm]", "stun_servers") => Some("STUN 公网地址探测服务器列表"),
+        ("[realm]", "local_udp_port") => Some("本地 UDP 打洞监听端口（0 表示随机端口）"),
+        ("[realm]", "heartbeat_seconds") => Some("向牵线服务器发送心跳保活的间隔（秒）"),
         _ => None,
     }
 }
@@ -875,7 +941,16 @@ mod tests {
         let path = temp_config_path();
         let mgr = ConfigManager::load_or_create(path.clone()).expect("create default config");
         assert!(path.exists());
-        assert_eq!(*mgr.snapshot(), AkaiConfig::default());
+        let first_snap = mgr.snapshot();
+        assert!(!first_snap.realm.enabled);
+        assert_eq!(first_snap.realm.rendezvous_url, "realm://public@realm.hy2.io");
+        assert!(first_snap.realm.room.starts_with("akai-"));
+        assert_eq!(first_snap.realm.fingerprint.len(), 64);
+
+        let mut expected_default = AkaiConfig::default();
+        expected_default.realm.room = first_snap.realm.room.clone();
+        expected_default.realm.fingerprint = first_snap.realm.fingerprint.clone();
+        assert_eq!(*first_snap, expected_default);
 
         let generated = fs::read_to_string(&path).expect("read generated config");
         assert!(generated.contains("Akai 服务端综合模组 - 统一配置文件"));
@@ -884,11 +959,19 @@ mod tests {
         assert!(generated.contains("Tab 状态信息显示（info/）"));
         assert!(generated.contains("Servux 协议支持"));
         assert!(generated.contains("Syncmatica 协议支持"));
+        assert!(generated.contains("Realm 远程联机"));
         assert!(generated.contains("【独立总开关】"));
         assert!(!generated.contains("language ="), "language option should not be emitted");
 
         let reparsed: AkaiConfig = toml::from_str(&generated).expect("reparse generated config");
-        assert_eq!(reparsed, AkaiConfig::default());
+        assert_eq!(reparsed, expected_default);
+
+        let reloaded_same = ConfigManager::load_or_create(path.clone()).expect("reload existing");
+        assert_eq!(reloaded_same.snapshot().realm.room, first_snap.realm.room);
+        assert_eq!(
+            reloaded_same.snapshot().realm.fingerprint,
+            first_snap.realm.fingerprint
+        );
 
         let legacy: AkaiConfig = toml::from_str("[general]\nlanguage = \"en_us\"\n")
             .expect("legacy language key should be ignored cleanly");
