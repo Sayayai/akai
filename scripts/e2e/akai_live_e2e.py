@@ -631,9 +631,9 @@ def run_stage1_server_smoke(
 
     runner.run_case(
         "stage1",
-        "akai.toml auto-generated with zh_cn default",
+        "akai.toml auto-generated without legacy language key",
         lambda: (
-            (lambda txt: "language=zh_cn verified" if 'language = "zh_cn"' in txt else (_ for _ in ()).throw(AssertionError("zh_cn default missing in akai.toml")))(
+            (lambda txt: "akai.toml generated (adaptive i18n)" if "[general]" in txt and "language =" not in txt else (_ for _ in ()).throw(AssertionError("unexpected akai.toml content")))(
                 config_path.read_text(encoding="utf-8")
             )
             if config_path.is_file()
@@ -653,10 +653,9 @@ def run_stage1_server_smoke(
             raise AssertionError(f"Unexpected `/akai status` reply: {status_out!r}")
 
         orig = config_path.read_text(encoding="utf-8")
-        config_path.write_text(orig.replace('language = "zh_cn"', 'language = "en_us"'), encoding="utf-8")
         r1 = server.exec_command("akai reload")
-        if not re.search(r"Reloaded akai\.toml configuration", r1, re.IGNORECASE):
-            raise AssertionError(f"Expected English reload reply, got: {r1!r}")
+        if not re.search(r"(Reloaded akai\.toml configuration|已重新加载 akai\.toml 配置文件)", r1, re.IGNORECASE):
+            raise AssertionError(f"Expected reload reply, got: {r1!r}")
 
         config_path.write_text("[[broken toml =\n", encoding="utf-8")
         r2 = server.exec_command("akai reload")
@@ -665,11 +664,11 @@ def run_stage1_server_smoke(
 
         config_path.write_text(orig, encoding="utf-8")
         r3 = server.exec_command("akai reload")
-        if not re.search(r"已重新加载 akai\.toml 配置文件", r3):
-            raise AssertionError(f"Expected Chinese reload reply, got: {r3!r}")
-        return f"status ok ({status_out[:60]}), zh_cn<->en_us & invalid TOML rollback verified"
+        if not re.search(r"(Reloaded akai\.toml configuration|已重新加载 akai\.toml 配置文件)", r3, re.IGNORECASE):
+            raise AssertionError(f"Expected reload reply after restore, got: {r3!r}")
+        return f"status ok ({status_out[:60]}), reload & invalid TOML rollback verified"
 
-    runner.run_case("stage1", "/akai status & /akai reload (i18n switch + broken TOML rollback)", test_status_and_reload)
+    runner.run_case("stage1", "/akai status & /akai reload (broken TOML rollback)", test_status_and_reload)
 
     def test_graceful_restart() -> str:
         server.stop()
@@ -955,7 +954,7 @@ class MC263ProtocolClient:
     def login_and_enter_play(self, name: str = "ProtoBot") -> None:
         self.send_packet(
             0,
-            _mc_enc_varint(777) + _mc_enc_str(self.host) + struct.pack(">H", self.port) + _mc_enc_varint(2),
+            _mc_enc_varint(779) + _mc_enc_str(self.host) + struct.pack(">H", self.port) + _mc_enc_varint(2),
         )
         uid = uuid.uuid3(uuid.NAMESPACE_DNS, f"OfflinePlayer:{name}")
         self.send_packet(0, _mc_enc_str(name) + uid.bytes)

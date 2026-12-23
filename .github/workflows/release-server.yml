@@ -18,14 +18,14 @@ on:
       sdk_tag:
         description: "与 horizon-mod.toml 匹配的 Horizon SDK 标签"
         required: false
-        default: "sdk-c666da0c"
+        default: "sdk-fe2aeab5"
 
 permissions:
   contents: write
 
 env:
   SDK_REPO: ${{ inputs.sdk_repo || 'Sayayai/horizonarm' }}
-  SDK_TAG: ${{ inputs.sdk_tag || 'sdk-c666da0c' }}
+  SDK_TAG: ${{ inputs.sdk_tag || 'sdk-fe2aeab5' }}
   RUST_PIN: "1.99.1"
 
 jobs:

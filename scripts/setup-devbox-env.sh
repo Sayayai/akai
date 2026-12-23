@@ -3,7 +3,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SDK_REPO="${SDK_REPO:-Sayayai/horizonarm}"
-SDK_TAG="${SDK_TAG:-sdk-c666da0c}"
+SDK_TAG="${SDK_TAG:-sdk-fe2aeab5}"
 RUST_PIN="${RUST_PIN:-1.99.1}"
 HORIZON_BIN_ROOT="${HORIZON_BIN_ROOT:-/tmp/horizon-bin}"
 HORIZON_BIN_DIR="${HORIZON_BIN_ROOT}/horizon-linux-x86_64"
