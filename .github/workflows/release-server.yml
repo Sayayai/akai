@@ -215,11 +215,7 @@ jobs:
       - name: 汇总发布产物并生成 SHA256SUMS.txt
         run: |
           mkdir -p release-assets
-          for dir in dist-in/akai-server-*; do
-            if [[ -d "${dir}" ]]; then
-              cp "${dir}"/* release-assets/
-            fi
-          done
+          find dist-in -type f \( -name 'akai-server-*.tar.gz' -o -name 'libakai-*.so.xz' -o -name 'libakai-*.so.xz.sha256' \) -exec cp {} release-assets/ \;
           (cd release-assets && sha256sum akai-server-*.tar.gz libakai-*.so.xz > SHA256SUMS.txt)
           ls -lh release-assets/
           cat release-assets/SHA256SUMS.txt
