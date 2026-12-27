@@ -1,4 +1,4 @@
-name: 发布 Akai 原生服务端（amd64 与 arm64）
+name: 发布 Akai 原生服务端
 
 on:
   push:
@@ -8,45 +8,118 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "发布版本号（例如 1.9）"
+        description: "发布版本号（例如 v2.1）"
         required: true
-        default: "1.9"
+        default: "v2.1"
+      sdk_source:
+        description: "SDK 来源（official=官方 horizon-rust/horizon，custom=自定义仓库）"
+        required: false
+        type: choice
+        default: "official"
+        options:
+          - official
+          - custom
+      server_tag:
+        description: "服务端发布标签（official 模式默认 nightly；custom 模式留空复用 sdk_tag）"
+        required: false
+        default: "nightly"
+      sdk_tag:
+        description: "Horizon SDK 标签（official 模式填 auto 自动从 nightly/sdk.json 解析，或手动填 sdk-<commit>）"
+        required: false
+        default: "auto"
       sdk_repo:
-        description: "Horizonarm 发布仓库"
+        description: "自定义 SDK 仓库（仅 sdk_source=custom 时生效）"
         required: false
         default: "Sayayai/horizonarm"
-      sdk_tag:
-        description: "与 horizon-mod.toml 匹配的 Horizon SDK 标签"
-        required: false
-        default: "sdk-fe2aeab5"
 
 permissions:
   contents: write
 
-env:
-  SDK_REPO: ${{ inputs.sdk_repo || 'Sayayai/horizonarm' }}
-  SDK_TAG: ${{ inputs.sdk_tag || 'sdk-fe2aeab5' }}
-  RUST_PIN: "1.99.1"
-
 jobs:
+  resolve-sdk:
+    name: 解析 SDK 来源与目标架构
+    runs-on: ubuntu-24.04
+    outputs:
+      sdk_source: ${{ steps.resolve.outputs.sdk_source }}
+      sdk_repo: ${{ steps.resolve.outputs.sdk_repo }}
+      server_tag: ${{ steps.resolve.outputs.server_tag }}
+      sdk_tag: ${{ steps.resolve.outputs.sdk_tag }}
+      rust_pin: ${{ steps.resolve.outputs.rust_pin }}
+      game_version: ${{ steps.resolve.outputs.game_version }}
+      arches_label: ${{ steps.resolve.outputs.arches_label }}
+      matrix: ${{ steps.resolve.outputs.matrix }}
+    steps:
+      - name: 解析官方或自定义 SDK 参数
+        id: resolve
+        run: |
+          SDK_SOURCE="${{ inputs.sdk_source || 'official' }}"
+          INPUT_SERVER_TAG="${{ inputs.server_tag }}"
+          INPUT_SDK_TAG="${{ inputs.sdk_tag }}"
+          INPUT_SDK_REPO="${{ inputs.sdk_repo }}"
+
+          if [[ "${SDK_SOURCE}" == "official" ]]; then
+            SDK_REPO="horizon-rust/horizon"
+            SERVER_TAG="${INPUT_SERVER_TAG:-nightly}"
+            curl -fsSL "https://github.com/${SDK_REPO}/releases/download/${SERVER_TAG}/sdk.json" -o /tmp/sdk.json
+            COMMIT="$(jq -r '.build.commit // empty' /tmp/sdk.json)"
+            RUST_PIN="$(jq -r '.toolchain.rust // "1.99.1"' /tmp/sdk.json)"
+            GAME_VERSION="$(jq -r '.build.game // "26.4.1"' /tmp/sdk.json)"
+            if [[ -z "${INPUT_SDK_TAG}" || "${INPUT_SDK_TAG}" == "auto" ]]; then
+              if [[ -z "${COMMIT}" ]]; then
+                echo "ERROR: failed to parse .build.commit from ${SDK_REPO}@${SERVER_TAG}/sdk.json" >&2
+                exit 1
+              fi
+              SDK_TAG="sdk-${COMMIT}"
+            else
+              SDK_TAG="${INPUT_SDK_TAG}"
+            fi
+            ARCHES_LABEL="amd64"
+            MATRIX='{"include":[{"arch":"amd64","runner":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu","server_asset":"horizon-server-linux-x86_64.tar.gz","server_dir":"horizon-server-linux-x86_64"}]}'
+          else
+            SDK_REPO="${INPUT_SDK_REPO:-Sayayai/horizonarm}"
+            if [[ -z "${INPUT_SDK_TAG}" || "${INPUT_SDK_TAG}" == "auto" ]]; then
+              SDK_TAG="sdk-fe2aeab5"
+            else
+              SDK_TAG="${INPUT_SDK_TAG}"
+            fi
+            if [[ -z "${INPUT_SERVER_TAG}" || "${INPUT_SERVER_TAG}" == "nightly" ]]; then
+              SERVER_TAG="${SDK_TAG}"
+            else
+              SERVER_TAG="${INPUT_SERVER_TAG}"
+            fi
+            RUST_PIN="1.99.1"
+            GAME_VERSION="26.4.1"
+            if curl -fsSL "https://github.com/${SDK_REPO}/releases/download/${SDK_TAG}/sdk.json" -o /tmp/sdk.json 2>/dev/null; then
+              RUST_PIN="$(jq -r '.toolchain.rust // "1.99.1"' /tmp/sdk.json)"
+              GAME_VERSION="$(jq -r '.build.game // "26.4.1"' /tmp/sdk.json)"
+            fi
+            ARCHES_LABEL="amd64 & arm64"
+            MATRIX='{"include":[{"arch":"amd64","runner":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu","server_asset":"horizon-server-linux-x86_64.tar.gz","server_dir":"horizon-server-linux-x86_64"},{"arch":"arm64","runner":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu","server_asset":"horizon-server-linux-arm64.tar.gz","server_dir":"horizon-server-linux-arm64"}]}'
+          fi
+
+          echo "sdk_source=${SDK_SOURCE}" >> "$GITHUB_OUTPUT"
+          echo "sdk_repo=${SDK_REPO}" >> "$GITHUB_OUTPUT"
+          echo "server_tag=${SERVER_TAG}" >> "$GITHUB_OUTPUT"
+          echo "sdk_tag=${SDK_TAG}" >> "$GITHUB_OUTPUT"
+          echo "rust_pin=${RUST_PIN}" >> "$GITHUB_OUTPUT"
+          echo "game_version=${GAME_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "arches_label=${ARCHES_LABEL}" >> "$GITHUB_OUTPUT"
+          echo "matrix=${MATRIX}" >> "$GITHUB_OUTPUT"
+          echo "Resolved: source=${SDK_SOURCE} repo=${SDK_REPO} server_tag=${SERVER_TAG} sdk_tag=${SDK_TAG} rust=${RUST_PIN} game=${GAME_VERSION} arches=${ARCHES_LABEL}"
+
   build-server:
     name: 编译原生服务端 (${{ matrix.arch }})
+    needs: resolve-sdk
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            server_asset: horizon-server-linux-x86_64.tar.gz
-            server_dir: horizon-server-linux-x86_64
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            server_asset: horizon-server-linux-arm64.tar.gz
-            server_dir: horizon-server-linux-arm64
+      matrix: ${{ fromJson(needs.resolve-sdk.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    env:
+      SDK_REPO: ${{ needs.resolve-sdk.outputs.sdk_repo }}
+      SERVER_TAG: ${{ needs.resolve-sdk.outputs.server_tag }}
+      SDK_TAG: ${{ needs.resolve-sdk.outputs.sdk_tag }}
+      RUST_PIN: ${{ needs.resolve-sdk.outputs.rust_pin }}
     steps:
       - name: 拉取代码仓库
         run: |
@@ -73,7 +146,7 @@ jobs:
       - name: 下载 Horizon 服务端与预编译 SDK (${{ env.SDK_TAG }} / ${{ matrix.arch }})
         run: |
           mkdir -p /tmp/horizon-srv /tmp/horizon-server-sdk
-          curl -fsSL "https://github.com/${SDK_REPO}/releases/download/${SDK_TAG}/${{ matrix.server_asset }}" -o /tmp/horizon-srv/server.tar.gz
+          curl -fsSL "https://github.com/${SDK_REPO}/releases/download/${SERVER_TAG}/${{ matrix.server_asset }}" -o /tmp/horizon-srv/server.tar.gz
           tar -xzf /tmp/horizon-srv/server.tar.gz -C /tmp/horizon-srv
           rm -f /tmp/horizon-srv/server.tar.gz
 
@@ -106,8 +179,17 @@ jobs:
 
   publish-release:
     name: 发布 GitHub Release
-    needs: build-server
+    needs:
+      - resolve-sdk
+      - build-server
     runs-on: ubuntu-24.04
+    env:
+      SDK_SOURCE: ${{ needs.resolve-sdk.outputs.sdk_source }}
+      SDK_REPO: ${{ needs.resolve-sdk.outputs.sdk_repo }}
+      SERVER_TAG: ${{ needs.resolve-sdk.outputs.server_tag }}
+      SDK_TAG: ${{ needs.resolve-sdk.outputs.sdk_tag }}
+      GAME_VERSION: ${{ needs.resolve-sdk.outputs.game_version }}
+      ARCHES_LABEL: ${{ needs.resolve-sdk.outputs.arches_label }}
     steps:
       - name: 拉取代码仓库
         run: |
@@ -125,7 +207,7 @@ jobs:
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
-      - name: 下载 amd64 与 arm64 构建产物
+      - name: 下载构建产物
         uses: actions/download-artifact@v8
         with:
           path: dist-in
@@ -133,8 +215,11 @@ jobs:
       - name: 汇总发布产物并生成 SHA256SUMS.txt
         run: |
           mkdir -p release-assets
-          cp dist-in/akai-server-amd64/* release-assets/
-          cp dist-in/akai-server-arm64/* release-assets/
+          for dir in dist-in/akai-server-*; do
+            if [[ -d "${dir}" ]]; then
+              cp "${dir}"/* release-assets/
+            fi
+          done
           (cd release-assets && sha256sum akai-server-*.tar.gz libakai-*.so.xz > SHA256SUMS.txt)
           ls -lh release-assets/
           cat release-assets/SHA256SUMS.txt
@@ -144,37 +229,44 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
-          NOTES="基于 Horizon 26.3（\`${SDK_TAG}\`）预编译的 **Linux amd64** 与 **Linux arm64** 发布产物，提供**两类下载**：
+          SERVER_LIST=""
+          SO_LIST=""
+          for f in release-assets/akai-server-*.tar.gz; do
+            [[ -f "${f}" ]] && SERVER_LIST="${SERVER_LIST}
+   - \`$(basename "${f}")\`"
+          done
+          for f in release-assets/libakai-*.so.xz; do
+            [[ -f "${f}" ]] && SO_LIST="${SO_LIST}
+   - \`$(basename "${f}")\`（附校验文件 \`.sha256\`）"
+          done
 
-          ### 产物说明
-          1. **全量定制服务端整合包**（开箱即用）：
-             - \`akai-server-${TAG}-linux-amd64.tar.gz\`
-             - \`akai-server-${TAG}-linux-arm64.tar.gz\`
-          2. **独立纯模组裸 \`.so\`（\`strip --strip-unneeded\` + \`xz -9e\` 极限压缩）**：
-             - \`libakai-${TAG}-linux-amd64.so.xz\`（附校验文件 \`.sha256\`）
-             - \`libakai-${TAG}-linux-arm64.so.xz\`（附校验文件 \`.sha256\`）
-          3. **统一校验清单**：\`SHA256SUMS.txt\`
+          NOTES="基于 Horizon ${GAME_VERSION}（来源：\`${SDK_SOURCE}\` / \`${SDK_REPO}\`，服务端标签：\`${SERVER_TAG}\`，SDK 标签：\`${SDK_TAG}\`）预编译的 **Linux ${ARCHES_LABEL}** 发布产物，提供**两类下载**：
 
-          ### 纯 \`.so\` 校验与解压
-          \`\`\`bash
-          sha256sum -c libakai-${TAG}-linux-<arch>.so.xz.sha256
-          xz -d libakai-${TAG}-linux-<arch>.so.xz   # 解压得到裸 libakai-${TAG}-linux-<arch>.so
-          \`\`\`
+### 产物说明
+1. **全量定制服务端整合包**（开箱即用）：${SERVER_LIST}
+2. **独立纯模组裸 \`.so\`（\`strip --strip-unneeded\` + \`xz -9e\` 极限压缩）**：${SO_LIST}
+3. **统一校验清单**：\`SHA256SUMS.txt\`
 
-          ### 快速开服（全量包 3 步）
-          1. 解压 \`akai-server-${TAG}-linux-<arch>.tar.gz\`
-          2. 导入你的 Minecraft 26.3 资源目录：\`./horizon-server --dir . import-resources /path/to/26.3-resources\`（或使用包内自带的 \`./horizon-prepare\` 从正版文件导出到 \`./resources\`）
-          3. 运行 \`./start.sh\` 即可直接开服，Akai 自动加载，无需 Rust/客户端模组；玩家消息自动跟随各自客户端语言。
+### 纯 \`.so\` 校验与解压
+\`\`\`bash
+sha256sum -c libakai-${TAG}-linux-<arch>.so.xz.sha256
+xz -d libakai-${TAG}-linux-<arch>.so.xz
+\`\`\`
 
-          ### 许可证与合规声明
-          - **Akai 模组**：采用 MIT License 开源（详见仓库根目录 \`LICENSE\`）。
-          - **Horizon 服务端运行时**：全量整合包二次分发了 [Horizon](https://github.com/horizon-rust/horizon) 的服务端与工具二进制（基于 **LGPL-3.0** 协议授权，对应版本 \`${SDK_TAG}\`），整合包内已完整附带 \`LICENSE\` 与 \`THIRD_PARTY_NOTICES.md\`；不含任何 Mojang / Minecraft 游戏文件。
-          - **非官方声明**：NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT."
+### 快速开服（全量包 3 步）
+1. 解压 \`akai-server-${TAG}-linux-<arch>.tar.gz\`
+2. 导入你的 Minecraft ${GAME_VERSION} 资源目录：\`./horizon-server --dir . import-resources /path/to/${GAME_VERSION}-resources\`（或使用包内自带的 \`./horizon-prepare\` 从正版文件导出到 \`./resources\`）
+3. 运行 \`./start.sh\` 即可直接开服，Akai 自动加载，无需 Rust/客户端模组；玩家消息自动跟随各自客户端语言。
+
+### 许可证与合规声明
+- **Akai 模组**：采用 MIT License 开源（详见仓库根目录 \`LICENSE\`）。
+- **Horizon 服务端运行时**：全量整合包二次分发了 [Horizon](https://github.com/horizon-rust/horizon) 的服务端与工具二进制（基于 **LGPL-3.0** 协议授权，对应版本 \`${SDK_TAG}\`），整合包内已完整附带 \`LICENSE\` 与 \`THIRD_PARTY_NOTICES.md\`；不含任何 Mojang / Minecraft 游戏文件。
+- **非官方声明**：NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT."
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" release-assets/* --clobber
           else
             gh release create "${TAG}" release-assets/* \
-              --title "Akai 定制服务端 ${TAG}（Horizon 26.3 · amd64 & arm64）" \
+              --title "Akai 定制服务端 ${TAG}（Horizon ${GAME_VERSION} · ${ARCHES_LABEL}）" \
               --notes "${NOTES}"
           fi

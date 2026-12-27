@@ -4,28 +4,90 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      sdk_source:
+        description: "SDK 来源（official=官方 horizon-rust/horizon，custom=自定义仓库）"
+        required: false
+        type: choice
+        default: "official"
+        options:
+          - official
+          - custom
+      server_tag:
+        description: "服务端发布标签（official 模式默认 nightly；custom 模式留空复用 sdk_tag）"
+        required: false
+        default: "nightly"
+      sdk_tag:
+        description: "Horizon SDK 标签（official 模式填 auto 自动从 nightly/sdk.json 解析，或手动填 sdk-<commit>）"
+        required: false
+        default: "auto"
       sdk_repo:
-        description: "Horizonarm 发布仓库"
+        description: "自定义 SDK 仓库（仅 sdk_source=custom 时生效）"
         required: false
         default: "Sayayai/horizonarm"
-      sdk_tag:
-        description: "与 horizon-mod.toml 匹配的 SDK 标签"
-        required: false
-        default: "sdk-fe2aeab5"
 
 env:
-  SDK_REPO: ${{ inputs.sdk_repo || 'Sayayai/horizonarm' }}
-  SDK_TAG: ${{ inputs.sdk_tag || 'sdk-fe2aeab5' }}
-  RUST_PIN: "1.99.1"
   HORIZON_NO_AUDIO: "1"
   HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
   HORIZON_TELEMETRY_URL: "off"
 
 jobs:
+  resolve-sdk:
+    name: 解析 SDK 来源与版本
+    runs-on: ubuntu-24.04
+    outputs:
+      sdk_repo: ${{ steps.resolve.outputs.sdk_repo }}
+      sdk_tag: ${{ steps.resolve.outputs.sdk_tag }}
+      rust_pin: ${{ steps.resolve.outputs.rust_pin }}
+    steps:
+      - name: 解析官方或自定义 SDK 参数
+        id: resolve
+        run: |
+          SDK_SOURCE="${{ inputs.sdk_source || 'official' }}"
+          INPUT_SERVER_TAG="${{ inputs.server_tag }}"
+          INPUT_SDK_TAG="${{ inputs.sdk_tag }}"
+          INPUT_SDK_REPO="${{ inputs.sdk_repo }}"
+
+          if [[ "${SDK_SOURCE}" == "official" ]]; then
+            SDK_REPO="horizon-rust/horizon"
+            SERVER_TAG="${INPUT_SERVER_TAG:-nightly}"
+            curl -fsSL "https://github.com/${SDK_REPO}/releases/download/${SERVER_TAG}/sdk.json" -o /tmp/sdk.json
+            COMMIT="$(jq -r '.build.commit // empty' /tmp/sdk.json)"
+            RUST_PIN="$(jq -r '.toolchain.rust // "1.99.1"' /tmp/sdk.json)"
+            if [[ -z "${INPUT_SDK_TAG}" || "${INPUT_SDK_TAG}" == "auto" ]]; then
+              if [[ -z "${COMMIT}" ]]; then
+                echo "ERROR: failed to parse .build.commit from ${SDK_REPO}@${SERVER_TAG}/sdk.json" >&2
+                exit 1
+              fi
+              SDK_TAG="sdk-${COMMIT}"
+            else
+              SDK_TAG="${INPUT_SDK_TAG}"
+            fi
+          else
+            SDK_REPO="${INPUT_SDK_REPO:-Sayayai/horizonarm}"
+            if [[ -z "${INPUT_SDK_TAG}" || "${INPUT_SDK_TAG}" == "auto" ]]; then
+              SDK_TAG="sdk-fe2aeab5"
+            else
+              SDK_TAG="${INPUT_SDK_TAG}"
+            fi
+            RUST_PIN="1.99.1"
+            if curl -fsSL "https://github.com/${SDK_REPO}/releases/download/${SDK_TAG}/sdk.json" -o /tmp/sdk.json 2>/dev/null; then
+              RUST_PIN="$(jq -r '.toolchain.rust // "1.99.1"' /tmp/sdk.json)"
+            fi
+          fi
+
+          echo "sdk_repo=${SDK_REPO}" >> "$GITHUB_OUTPUT"
+          echo "sdk_tag=${SDK_TAG}" >> "$GITHUB_OUTPUT"
+          echo "rust_pin=${RUST_PIN}" >> "$GITHUB_OUTPUT"
+          echo "Resolved: source=${SDK_SOURCE} repo=${SDK_REPO} sdk_tag=${SDK_TAG} rust=${RUST_PIN}"
+
   unit-and-comprehensive-e2e:
     name: Rust 全模块单元测试与全面集成 E2E 测试
+    needs: resolve-sdk
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      SDK_REPO: ${{ needs.resolve-sdk.outputs.sdk_repo }}
+      SDK_TAG: ${{ needs.resolve-sdk.outputs.sdk_tag }}
     steps:
       - name: 拉取代码仓库
         run: |
@@ -88,9 +150,14 @@ jobs:
         run: cargo test --test e2e_syncmatica --verbose
 
   native-dylib-build-check:
-    name: Horizon 26.3 原生服务端 dylib 编译验证 (amd64)
+    name: Horizon 原生服务端 dylib 编译验证 (amd64)
+    needs: resolve-sdk
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    env:
+      SDK_REPO: ${{ needs.resolve-sdk.outputs.sdk_repo }}
+      SDK_TAG: ${{ needs.resolve-sdk.outputs.sdk_tag }}
+      RUST_PIN: ${{ needs.resolve-sdk.outputs.rust_pin }}
     steps:
       - name: 拉取代码仓库
         run: |
